@@ -9,6 +9,7 @@ import shareIcon from "../assets/share-icon.png";
 import categoryIcon from "../assets/category-icon.png";
 import { getStockQuantity, isProductAvailable } from "../utils/inventory";
 import { getCachedProduct, updateCachedProduct } from "../data/productStore.js";
+import WhatsAppOrderButton from "../components/WhatsAppOrderButton.jsx";
 
 const Product = () => {
   // Use both route params (for backward compatibility) and search params
@@ -313,6 +314,8 @@ const Product = () => {
             <button className="add-to-cart-btn" onClick={handleAddToCart} disabled={!isProductAvailable(product)}>
               {isProductAvailable(product) ? "Add to Cart" : "Out of Stock"}
             </button>
+
+            <WhatsAppOrderButton product={product} quantity={quantity} className="add-to-cart-btn" />
 
             <button className="product-share-btn" onClick={handleShare}>
               <img src={shareIcon} alt="Share" />

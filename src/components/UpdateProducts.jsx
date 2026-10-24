@@ -3,6 +3,7 @@ import { db } from '../../firebase/firebaseConfig';
 import { auth } from '../../firebase/firebaseConfig';
 import {
   collection,
+  deleteDoc,
   getDocs,
   doc,
   limit,
@@ -10,20 +11,14 @@ import {
   query,
   serverTimestamp,
   startAfter,
-  updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
 import '../styles/update.css';
-import { FiSearch, FiEdit, FiCheck, FiX } from 'react-icons/fi';
+import { FiSearch, FiEdit, FiTrash2, FiAlertTriangle } from 'react-icons/fi';
 import { getStockQuantity, getStockLabel } from '../utils/inventory';
-import { buildProductVector, VECTOR_VERSION } from '../utils/productVector.js';
 import { invalidateProducts } from '../data/productStore.js';
-import {
-  countDescriptionWords,
-  DESCRIPTION_WORD_LIMIT,
-  trimDescriptionToLimit,
-} from '../utils/description.js';
+import ProductEditModal from './ProductEditModal.jsx';
 
 const movementDate = (value) => {
   if (!value) return new Date(0);
@@ -43,10 +38,12 @@ function UpdateProducts({ onAddProduct }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
-  const [editingProduct, setEditingProduct] = useState(null);
-  const [editForm, setEditForm] = useState({});
+  const [editTarget, setEditTarget] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const [actionMessage, setActionMessage] = useState(null);
   const [activeCategory, setActiveCategory] = useState('all');
-  const [categories, setCategories] = useState([]);
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [stockModalOpen, setStockModalOpen] = useState(false);
   const [stockForm, setStockForm] = useState({ type: 'Restock/Add', amount: '', note: '' });
@@ -65,6 +62,11 @@ function UpdateProducts({ onAddProduct }) {
     && (!movementSearch.trim() || String(movement.note || '').toLowerCase().includes(movementSearch.trim().toLowerCase()))
   )), [movements, movementFilter, movementSearch]);
 
+  const categories = useMemo(
+    () => [...new Set(products.map((product) => product.category))].filter(Boolean),
+    [products]
+  );
+
   // Fetch products on component mount
   useEffect(() => {
     const fetchProducts = async () => {
@@ -77,10 +79,6 @@ function UpdateProducts({ onAddProduct }) {
           id: doc.id,
           ...doc.data()
         }));
-
-        // Extract unique categories
-        const uniqueCategories = [...new Set(productsData.map(p => p.category))].filter(Boolean);
-        setCategories(uniqueCategories);
 
         setProducts(productsData);
         setFilteredProducts(productsData);
@@ -117,20 +115,41 @@ function UpdateProducts({ onAddProduct }) {
     setFilteredProducts(result);
   }, [searchTerm, activeCategory, products]);
 
-  // Start editing a product
-  const handleEdit = (product) => {
-    setEditingProduct(product.id);
-    setEditForm({
-      price: product.price,
-      stockQuantity: getStockQuantity(product),
-      description: product.description || ""
-    });
+  const handleProductSaved = (updatedProduct) => {
+    invalidateProducts();
+    setProducts((current) => current.map((product) => (
+      product.id === updatedProduct.id ? updatedProduct : product
+    )));
+    setEditTarget(null);
+    setActionMessage({ type: 'success', text: `Saved changes to ${updatedProduct.name}.` });
   };
 
-  // Cancel editing
-  const handleCancelEdit = () => {
-    setEditingProduct(null);
-    setEditForm({});
+  const openDeleteDialog = (product) => {
+    setDeleteError('');
+    setDeleteTarget(product);
+  };
+
+  const closeDeleteDialog = () => {
+    if (!deleting) setDeleteTarget(null);
+  };
+
+  // Deletes only the product document; sales and orders keep their own item names and prices.
+  const handleDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await deleteDoc(doc(db, 'products', deleteTarget.id));
+      invalidateProducts();
+      setProducts((current) => current.filter((product) => product.id !== deleteTarget.id));
+      setActionMessage({ type: 'success', text: `Deleted ${deleteTarget.name}.` });
+      setDeleteTarget(null);
+    } catch (err) {
+      console.error('Error deleting product:', err);
+      setDeleteError(`Could not delete this product (${err.code || 'unknown-error'}). Nothing was changed.`);
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const loadMovements = async (product, cursor = null, replace = true) => {
@@ -265,70 +284,6 @@ function UpdateProducts({ onAddProduct }) {
     }
   };
 
-  // Save product changes
-  const handleSaveEdit = async (productId) => {
-    try {
-      const productRef = doc(db, 'products', productId);
-      const nextStock = Math.max(0, Number(editForm.stockQuantity) || 0);
-      const descriptionWordCount = countDescriptionWords(editForm.description);
-      if (descriptionWordCount > DESCRIPTION_WORD_LIMIT) {
-        alert(`Description must be ${DESCRIPTION_WORD_LIMIT} words or fewer before saving.`);
-        return;
-      }
-      const updates = {
-        price: parseFloat(editForm.price),
-        inStock: nextStock > 0,
-        stockQuantity: nextStock,
-        description: editForm.description || ""
-      };
-      try {
-        updates.vec = buildProductVector({
-          ...products.find((product) => product.id === productId),
-          price: updates.price,
-          description: updates.description,
-        });
-        updates.vecVersion = VECTOR_VERSION;
-        updates.vecUpdatedAt = serverTimestamp();
-      } catch (error) {
-        console.warn("Product vector could not be computed during update.", error);
-      }
-      await updateDoc(productRef, updates);
-      invalidateProducts();
-
-      // Update local state
-      const updatedProducts = products.map(product => {
-        if (product.id === productId) {
-          return {
-            ...product,
-            price: parseFloat(editForm.price),
-            inStock: Math.max(0, Number(editForm.stockQuantity) || 0) > 0,
-            stockQuantity: Math.max(0, Number(editForm.stockQuantity) || 0),
-            description: editForm.description || ""
-          };
-        }
-        return product;
-      });
-
-      setProducts(updatedProducts);
-      setEditingProduct(null);
-    } catch (err) {
-      console.error("Error updating product:", err);
-      alert("Failed to update product. Please try again.");
-    }
-  };
-
-  // Handle form changes
-  const handleFormChange = (e) => {
-    const { name, value, type, checked } = e.target;
-    const nextValue = name === "description" && countDescriptionWords(value) > DESCRIPTION_WORD_LIMIT
-      ? trimDescriptionToLimit(value)
-      : value;
-    setEditForm(prev => ({
-      ...prev,
-      [name]: type === 'checkbox' ? checked : nextValue
-    }));
-  };
-
   // Filter by category
   const handleCategoryFilter = (category) => {
     setActiveCategory(category);
@@ -355,6 +310,13 @@ function UpdateProducts({ onAddProduct }) {
           </div>
         </div>
       </div>
+
+      {actionMessage && (
+        <div className={`update-action-message ${actionMessage.type}`} role="status">
+          <span>{actionMessage.text}</span>
+          <button type="button" onClick={() => setActionMessage(null)} aria-label="Dismiss message">×</button>
+        </div>
+      )}
 
       {/* Category filters */}
       <div className="update-category-filters">
@@ -402,7 +364,6 @@ function UpdateProducts({ onAddProduct }) {
               {filteredProducts.map(product => (
                 <tr
                   key={product.id}
-                  className={editingProduct === product.id ? 'editing' : ''}
                   onClick={() => openStockModal(product)}
                 >
                   <td className="update-product-image">
@@ -415,97 +376,76 @@ function UpdateProducts({ onAddProduct }) {
                   <td className="update-product-name">
                     <div>{product.name}</div>
                     <span className="update-product-id">{product.id}</span>
-                    {editingProduct === product.id && (
-                      <>
-                        <textarea
-                          name="description"
-                          value={editForm.description}
-                          onChange={handleFormChange}
-                          rows="3"
-                          className="update-description-input"
-                          aria-label={`Description for ${product.name}`}
-                        />
-                        <span className={`update-description-count ${countDescriptionWords(editForm.description) > DESCRIPTION_WORD_LIMIT ? "warning" : ""}`}>
-                          {countDescriptionWords(editForm.description)}/{DESCRIPTION_WORD_LIMIT} words
-                        </span>
-                        {countDescriptionWords(editForm.description) > DESCRIPTION_WORD_LIMIT && (
-                          <span className="update-description-warning">
-                            Shorten this description before saving.
-                          </span>
-                        )}
-                      </>
-                    )}
                   </td>
                   <td>{product.category || 'Uncategorized'}</td>
-                  <td onClick={(event) => event.stopPropagation()}>
-                    {editingProduct === product.id ? (
-                      <input
-                        type="number"
-                        name="price"
-                        value={editForm.price}
-                        onChange={handleFormChange}
-                        className="update-edit-input"
-                      />
-                    ) : (
-                      `KSh ${parseFloat(product.price).toLocaleString()}`
-                    )}
-                  </td>
-                  <td onClick={(event) => event.stopPropagation()}>
-                    {editingProduct === product.id ? (
-                      <span className={`update-status-badge ${getStockQuantity(product) > 0 ? 'in-stock' : 'out-stock'}`}>
-                        {getStockLabel({ ...product, stockQuantity: editForm.stockQuantity })}
-                      </span>
-                    ) : (
-                      <span className={`update-status-badge ${getStockQuantity(product) > 0 ? 'in-stock' : 'out-stock'}`}>
-                        {getStockLabel(product)}
-                      </span>
-                    )}
-                  </td>
+                  <td>{`KSh ${parseFloat(product.price).toLocaleString()}`}</td>
                   <td>
-                    {editingProduct === product.id ? (
-                      <input
-                        type="number"
-                        min="0"
-                        name="stockQuantity"
-                        value={editForm.stockQuantity}
-                        onChange={handleFormChange}
-                        className="update-edit-input"
-                      />
-                    ) : (
-                      `${Number(product.stockQuantity) || 0} units`
-                    )}
+                    <span className={`update-status-badge ${getStockQuantity(product) > 0 ? 'in-stock' : 'out-stock'}`}>
+                      {getStockLabel(product)}
+                    </span>
                   </td>
+                  <td>{`${Number(product.stockQuantity) || 0} units`}</td>
                   <td className="update-actions-cell" onClick={(event) => event.stopPropagation()}>
-                    {editingProduct === product.id ? (
-                      <>
-                        <button
-                          className="update-action-btn update-save-btn"
-                          onClick={() => handleSaveEdit(product.id)}
-                        >
-                          <FiCheck /> Save
-                        </button>
-                        <button
-                          className="update-action-btn update-cancel-btn"
-                          onClick={handleCancelEdit}
-                        >
-                          <FiX /> Cancel
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          className="update-action-btn update-edit-btn"
-                          onClick={() => handleEdit(product)}
-                        >
-                          <FiEdit /> Edit
-                        </button>
-                      </>
-                    )}
+                    <button
+                      type="button"
+                      className="update-action-btn update-edit-btn"
+                      onClick={() => setEditTarget(product)}
+                      disabled={deleting}
+                      aria-label={`Edit ${product.name}`}
+                    >
+                      <FiEdit /> Edit
+                    </button>
+                    <button
+                      type="button"
+                      className="update-action-btn update-delete-btn"
+                      onClick={() => openDeleteDialog(product)}
+                      disabled={deleting}
+                      aria-label={`Delete ${product.name}`}
+                    >
+                      <FiTrash2 /> Delete
+                    </button>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {editTarget && (
+        <ProductEditModal
+          product={editTarget}
+          onClose={() => setEditTarget(null)}
+          onSaved={handleProductSaved}
+        />
+      )}
+
+      {deleteTarget && (
+        <div className="update-modal-backdrop" onClick={closeDeleteDialog}>
+          <div
+            className="update-delete-modal"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="delete-product-title"
+            aria-describedby="delete-product-warning"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="update-modal-header">
+              <FiAlertTriangle className="update-warning-icon" aria-hidden="true" />
+              <h3 id="delete-product-title">Delete product</h3>
+            </div>
+            <div className="update-modal-content">
+              <p id="delete-product-warning">Delete {deleteTarget.name}? This cannot be undone.</p>
+              <p className="update-delete-note">Past sales and orders keep their own name and price.</p>
+              {deleteError && <p className="update-delete-warning" role="alert">{deleteError}</p>}
+            </div>
+            <div className="update-modal-actions">
+              <button type="button" className="update-cancel-btn" onClick={closeDeleteDialog} disabled={deleting}>Cancel</button>
+              <button type="button" className="update-delete-confirm-btn" onClick={handleDelete} disabled={deleting}>
+                {deleting ? 'Deleting...' : 'Delete'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

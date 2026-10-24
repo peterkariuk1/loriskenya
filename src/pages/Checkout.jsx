@@ -7,6 +7,7 @@ import { db, auth } from "../../firebase/firebaseConfig";
 import { setDoc, doc, getDoc } from "firebase/firestore";
 import { getStockQuantity, isProductAvailable } from "../utils/inventory";
 import { normalizeKenyanPhone } from "../utils/phone";
+import { buildWhatsAppOrderMessage, getWhatsAppOrderUrl } from "../utils/whatsappOrder.js";
 import emailjs from "@emailjs/browser";
 
 const Checkout = () => {
@@ -161,24 +162,8 @@ const Checkout = () => {
       alert("Sorry, that's more than we currently have available.");
       return;
     }
-    let message = `Hello Loris Kenya, I would like to place an order (${orderId}):\n\n`;
-
-    message += `*Order Details*\n`;
-    message += `------------------\n\n`;
-
-    cartItems.forEach((item, index) => {
-      message += `${index + 1}) ${item.name} x${item.quantity} - KSh ${
-        (item.price || item.selling_price) * item.quantity
-      }\n`;
-    });
-
-    message += `\n*Order Summary*\n`;
-    message += `Total: KSh ${total}\n\n`;
-
-    const whatsappNumber = "254753380900";
-    const whatsappURL = `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(
-      message
-    )}`;
+    const message = buildWhatsAppOrderMessage(orderId, cartItems, total);
+    const whatsappURL = getWhatsAppOrderUrl(message);
 
     const OpenWhatsApp = async () => {
       clearCart();

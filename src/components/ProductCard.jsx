@@ -6,6 +6,7 @@ import shareIcon from "../assets/share-icon.png";
 import { saveStorefrontEntry } from "../hooks/useStorefrontScrollRestoration";
 import { getStockQuantity, isProductAvailable } from "../utils/inventory";
 import { recordClick } from "../utils/personalizationStore.js";
+import WhatsAppOrderButton from "./WhatsAppOrderButton.jsx";
 
 const capitalizeWords = (value) => {
   if (!value) return "";
@@ -172,17 +173,20 @@ const ProductCard = ({ product, formatPrice, onAddToCart, onShare }) => {
               <img src={shareIcon} alt="" aria-hidden="true" />
             </button>
           </div>
-          <Motion.button
-            type="button"
-            className="card-add-to-cart"
-            onClick={handleAddToCart}
-            disabled={!isAvailable}
-            whileHover={prefersReducedMotion ? undefined : { scale: 1.015 }}
-            whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
-            transition={{ duration: 0.16, ease: "easeOut" }}
-          >
-            {isAvailable ? "Add to Cart" : "Out of Stock"}
-          </Motion.button>
+          <div className="card-cart-row">
+            <Motion.button
+              type="button"
+              className="card-add-to-cart"
+              onClick={handleAddToCart}
+              disabled={!isAvailable}
+              whileHover={prefersReducedMotion ? undefined : { scale: 1.015 }}
+              whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
+              transition={{ duration: 0.16, ease: "easeOut" }}
+            >
+              {isAvailable ? "Add to Cart" : "Out of Stock"}
+            </Motion.button>
+            <WhatsAppOrderButton product={product} quantity={quantity} className="card-whatsapp-icon" label="" />
+          </div>
         </div>
       </div>
     </article>

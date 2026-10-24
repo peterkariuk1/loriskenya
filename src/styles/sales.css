@@ -43,6 +43,8 @@
 .sale-total { display: flex; justify-content: space-between; padding: 16px 0; border-top: 1px solid var(--color-border-subtle); font-size: 1.15rem; }
 .discount-field { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 12px; }
 .discount-field input { width: 80px; padding: 8px; border: 1px solid var(--color-border-subtle); border-radius: 5px; }
+.discount-field input[aria-invalid="true"] { border-color: #dc2626; }
+.discount-error { display: block; margin-top: 6px; color: #991b1b; font-size: .8rem; }
 .complete-sale-button { width: 100%; border: 0; background: var(--color-accent); color: var(--palette-near-black); border-radius: 7px; padding: 14px; font-weight: 700; cursor: pointer; }
 .complete-sale-button:disabled { opacity: .5; cursor: not-allowed; }
 .sales-message, .sale-success { display: flex; gap: 10px; align-items: center; padding: 12px 16px; margin-bottom: 16px; border-radius: 8px; }

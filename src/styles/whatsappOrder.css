@@ -1,0 +1,65 @@
+/* On the product page, sizing comes from .add-to-cart-btn passed alongside;
+   colours match the checkout's .checkout-button-whatsapp. */
+.whatsapp-order-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.add-to-cart-btn.whatsapp-order-btn,
+.card-whatsapp-icon.whatsapp-order-btn {
+  background-color: #128c4a;
+  color: #fff;
+}
+
+.add-to-cart-btn.whatsapp-order-btn:hover:not(:disabled),
+.card-whatsapp-icon.whatsapp-order-btn:hover:not(:disabled) {
+  background-color: #0e713c;
+  color: #fff;
+}
+
+.whatsapp-order-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.whatsapp-order-btn svg {
+  flex-shrink: 0;
+  width: 1.15em;
+  height: 1.15em;
+}
+
+/* Product card: Add to Cart takes the row, WhatsApp is a compact icon button on its right. */
+.card-cart-row {
+  display: flex;
+  gap: 8px;
+}
+
+.card-cart-row .card-add-to-cart {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.card-whatsapp-icon {
+  flex: 0 0 44px;
+  width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  font-size: 1.35rem;
+  cursor: pointer;
+  transition: background-color 0.2s ease;
+}
+
+.card-whatsapp-icon:focus-visible {
+  outline: 3px solid rgba(18, 140, 74, 0.45);
+  outline-offset: 2px;
+}
+
+.whatsapp-order-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -3,7 +3,7 @@ import { collection, getDocs, orderBy, query } from "firebase/firestore";
 import { FiMessageCircle, FiRefreshCw } from "react-icons/fi";
 import { db } from "../../firebase/firebaseConfig";
 import { toWhatsAppPhone } from "../utils/phone";
-import { getReceiptGreeting } from "../utils/receipt.js";
+import { getReceiptGreeting, getSaleDiscountAmount } from "../utils/receipt.js";
 import { REVIEW_URL } from "../utils/reviewConfig.js";
 import { shouldIncludeReviewLink } from "../utils/reviewLink.js";
 import "../styles/sales.css";
@@ -18,10 +18,12 @@ const formatDate = (value) => {
 
 const createMessage = (sale, includeReviewLink = false) => {
   const items = (sale.items || []).map((item) => `${item.name} x${item.quantity}`).join(", ");
+  const discount = getSaleDiscountAmount(sale);
+  const discountLine = discount > 0 ? `\nDiscount: ${formatPrice(discount)}` : "";
   const reviewLine = includeReviewLink
     ? `\n\nEnjoyed shopping with us? Rate us here: ${REVIEW_URL}`
     : "";
-  return `${getReceiptGreeting(sale.customerName)} thank you for shopping with Loris Kenya! Your receipt ${sale.receiptNumber} is ready.\n\nItems: ${items}\nTotal: ${formatPrice(sale.total)}${reviewLine}`;
+  return `${getReceiptGreeting(sale.customerName)} thank you for shopping with Loris Kenya! Your receipt ${sale.receiptNumber} is ready.\n\nItems: ${items}${discountLine}\nTotal: ${formatPrice(sale.total)}${reviewLine}`;
 };
 
 function AllSales() {

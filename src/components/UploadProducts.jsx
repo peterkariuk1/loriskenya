@@ -10,6 +10,7 @@ import { collection, addDoc, getDocs, query, where, Timestamp, serverTimestamp }
 import axios from "axios";
 import { buildProductVector, VECTOR_VERSION } from "../utils/productVector.js";
 import { invalidateProducts } from "../data/productStore.js";
+import { PRODUCT_FORM_CATEGORIES } from "../data/productCategories.js";
 import {
   countDescriptionWords,
   DESCRIPTION_WORD_LIMIT,
@@ -511,12 +512,7 @@ const UploadProducts = () => {
                   <label>Product Category</label>
                 </div>
                 <div className={`category-grid ${formErrors.category ? 'error' : ''}`}>
-                  {[
-                    'Auto Perfumes', 'Body Care', 'Candles', 'Cologne', 'Diffusers',
-                    'Dmar', 'Frequence', 'Loris Perfumes', 'Lotion', 
-                    'Mist', 'Niche Perfumes', 'Niche Diffusers', 
-                    'Room Spray', 'Mystery Perfume', 'Others'
-                  ].map(cat => (
+                  {PRODUCT_FORM_CATEGORIES.map(cat => (
                     <div 
                       key={cat}
                       className={`category-item ${formData.category === cat ? 'active' : ''}`}

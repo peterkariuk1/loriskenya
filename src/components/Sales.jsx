@@ -33,7 +33,7 @@ import { db, auth } from "../../firebase/firebaseConfig";
 import { getStockQuantity } from "../utils/inventory";
 import { invalidateProducts } from "../data/productStore.js";
 import { isValidLocalKenyanPhone, normalizeKenyanPhone, toWhatsAppPhone } from "../utils/phone";
-import { getReceiptGreeting } from "../utils/receipt.js";
+import { getReceiptGreeting, getSaleDiscountAmount, parseCashDiscount } from "../utils/receipt.js";
 import { REVIEW_URL } from "../utils/reviewConfig.js";
 import { shouldIncludeReviewLink } from "../utils/reviewLink.js";
 import "../styles/sales.css";
@@ -50,10 +50,12 @@ const formatPrice = (value) => `KSh ${Number(value || 0).toLocaleString()}`;
 
 const createReceiptMessage = (sale, includeReviewLink = false) => {
   const items = sale.items.map((item) => `${item.name} x${item.quantity}`).join(", ");
+  const discount = getSaleDiscountAmount(sale);
+  const discountLine = discount > 0 ? `\nDiscount: ${formatPrice(discount)}` : "";
   const reviewLine = includeReviewLink
     ? `\n\nEnjoyed shopping with us? Rate us here: ${REVIEW_URL}`
     : "";
-  return `${getReceiptGreeting(sale.customerName)} thank you for shopping with Loris Kenya! Your receipt ${sale.receiptNumber} is ready.\n\nItems: ${items}\nTotal: ${formatPrice(sale.total)}\n\nWe appreciate your support.${reviewLine}`;
+  return `${getReceiptGreeting(sale.customerName)} thank you for shopping with Loris Kenya! Your receipt ${sale.receiptNumber} is ready.\n\nItems: ${items}${discountLine}\nTotal: ${formatPrice(sale.total)}\n\nWe appreciate your support.${reviewLine}`;
 };
 
 function Sales() {
@@ -65,7 +67,7 @@ function Sales() {
   const [phone, setPhone] = useState("");
   const [selectedCustomer, setSelectedCustomer] = useState(null);
   const [newCustomerName, setNewCustomerName] = useState("");
-  const [discountPercent, setDiscountPercent] = useState(0);
+  const [discountAmount, setDiscountAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("cash");
   const [whatsappReceipt, setWhatsappReceipt] = useState(true);
   const [processing, setProcessing] = useState(false);
@@ -119,8 +121,8 @@ function Sales() {
   }, [customers, phone]);
 
   const subtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const discount = Math.min(100, Math.max(0, Number(discountPercent) || 0));
-  const total = subtotal * (1 - discount / 100);
+  const { amount: discount, error: discountError } = parseCashDiscount(discountAmount, subtotal);
+  const total = subtotal - discount;
 
   const addProduct = (product) => {
     const stock = getStock(product);
@@ -186,6 +188,10 @@ function Sales() {
 
   const completeSale = async () => {
     if (!cart.length || processing) return;
+    if (discountError) {
+      setMessage({ type: "error", text: discountError });
+      return;
+    }
     if (phone && !isValidLocalKenyanPhone(phone)) {
       setMessage({ type: "error", text: "Use exactly 10 digits starting with 07 or 01. Other formats are not accepted." });
       return;
@@ -215,15 +221,16 @@ function Sales() {
         };
       });
       const authoritativeSubtotal = authoritativeItems.reduce((sum, item) => sum + item.lineTotal, 0);
-      const authoritativeDiscount = Math.min(100, Math.max(0, Number(discountPercent) || 0));
-      const authoritativeTotal = authoritativeSubtotal * (1 - authoritativeDiscount / 100);
+      const { amount: authoritativeDiscount, error: authoritativeDiscountError } = parseCashDiscount(discountAmount, authoritativeSubtotal);
+      if (authoritativeDiscountError) throw new Error(authoritativeDiscountError);
+      const authoritativeTotal = authoritativeSubtotal - authoritativeDiscount;
       const saleData = {
         receiptNumber,
         orderMethod: "pos",
         items: authoritativeItems,
         subtotal: authoritativeSubtotal,
-        discount: authoritativeSubtotal - authoritativeTotal,
-        discountPercent: authoritativeDiscount,
+        discount: authoritativeDiscount,
+        discountType: "amount",
         total: authoritativeTotal,
         paymentMethod,
         paymentStatus: "confirmed",
@@ -248,7 +255,7 @@ function Sales() {
       setPhone("");
       setSelectedCustomer(null);
       setNewCustomerName("");
-      setDiscountPercent(0);
+      setDiscountAmount("");
       setSearch("");
       setCategory("all");
       setLastSale(sale);
@@ -348,11 +355,12 @@ function Sales() {
           </div>
           {cart.length === 0 ? <p className="empty-sale">Add products to begin.</p> : cart.map((item) => <div className="sale-line" key={item.id}><div><strong>{item.name}</strong><span>{formatPrice(item.price)} each</span></div><div className="sale-line-controls"><button type="button" onClick={() => changeQuantity(item.id, -1)}><FiMinus /></button><span>{item.quantity}</span><button type="button" onClick={() => changeQuantity(item.id, 1)} disabled={item.quantity >= item.stock}><FiPlus /></button><button type="button" onClick={() => setCart((current) => current.filter((line) => line.id !== item.id))}><FiTrash2 /></button></div></div>)}
           <div className="payment-options"><strong>Payment method</strong>{paymentMethods.map((method) => <button type="button" key={method.value} className={paymentMethod === method.value ? "active" : ""} onClick={() => setPaymentMethod(method.value)}><span>{method.icon}</span>{method.label}</button>)}</div>
-          <label className="discount-field">Discount (%)
-            <input type="number" min="0" max="100" value={discountPercent} onChange={(event) => setDiscountPercent(event.target.value)} />
+          <label className="discount-field">Discount (KES)
+            <input type="number" inputMode="numeric" min="0" max={subtotal} step="1" placeholder="0" value={discountAmount} onChange={(event) => setDiscountAmount(event.target.value)} aria-invalid={Boolean(discountError)} aria-describedby={discountError ? "pos-discount-error" : undefined} />
           </label>
+          {discountError && <small id="pos-discount-error" className="discount-error" role="alert">{discountError}</small>}
           <div className="sale-total"><span>Subtotal</span><strong>{formatPrice(subtotal)}</strong><span>Payable</span><strong>{formatPrice(total)}</strong></div>
-          <button type="button" className="complete-sale-button" disabled={!cart.length || processing} onClick={completeSale}>{processing ? "Completing..." : "Complete Sale"}</button>
+          <button type="button" className="complete-sale-button" disabled={!cart.length || processing || Boolean(discountError)} onClick={completeSale}>{processing ? "Completing..." : "Complete Sale"}</button>
         </aside>
       </div>
     </div>

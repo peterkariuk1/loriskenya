@@ -545,3 +545,126 @@
     grid-template-columns: auto 1fr;
   }
 }
+
+/* Product edit / delete */
+.update-action-btn:disabled,
+.update-modal-actions button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.update-action-message {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  border-radius: 8px;
+}
+
+.update-action-message.success { background: #e8f5e9; color: #2e7d32; }
+.update-action-message.error { background: #ffebee; color: #c62828; }
+
+.update-action-message button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 1.3rem;
+  cursor: pointer;
+}
+
+.update-delete-note {
+  color: #616161;
+  font-size: 13px;
+}
+
+.product-edit-modal {
+  width: min(720px, 94vw);
+  max-height: 90vh;
+  overflow: auto;
+  background: var(--color-surface-primary);
+  border-radius: 8px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2);
+}
+
+.product-edit-modal .update-modal-header p {
+  margin: 4px 0 0;
+  color: #616161;
+  font-size: 13px;
+}
+
+.product-edit-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
+  padding: 20px;
+}
+
+.product-edit-form .span-2 {
+  grid-column: 1 / -1;
+}
+
+.product-edit-form label {
+  display: grid;
+  gap: 5px;
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
+.product-edit-form input:not([type="checkbox"]),
+.product-edit-form select,
+.product-edit-form textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 9px;
+  border: 1px solid #d0d0d0;
+  border-radius: 4px;
+  background: #fff;
+  font: inherit;
+  font-weight: 400;
+}
+
+.product-edit-form [aria-invalid="true"] {
+  border-color: #c62828;
+}
+
+.product-edit-form small,
+.product-edit-note {
+  color: #616161;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.product-edit-note {
+  margin: 0;
+}
+
+.product-edit-error {
+  color: #c62828;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.product-edit-form .product-edit-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.product-edit-check input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+
+.product-edit-actions {
+  margin: 0 -20px -20px;
+}
+
+@media (max-width: 600px) {
+  .product-edit-form {
+    grid-template-columns: 1fr;
+  }
+}

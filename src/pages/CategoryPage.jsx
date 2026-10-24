@@ -128,11 +128,11 @@ const CategoryPage = ({ slug }) => {
       </Helmet>
       <Header />
 
-      <main id="grid-section" className="category-page">
-        <section className="category-hero">
-          <h1>{config.title}</h1>
-        </section>
+      <section className="category-hero">
+        <h1>{config.title}</h1>
+      </section>
 
+      <main id="grid-section" className="category-page">
         <nav className="category-breadcrumb" aria-label="Breadcrumb">
           <ol>
             <li><Link to="/">Home</Link></li>

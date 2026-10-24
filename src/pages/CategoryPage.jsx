@@ -1,0 +1,233 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useLocation, useNavigationType } from "react-router-dom";
+import { Helmet } from "react-helmet";
+import { FiSliders } from "react-icons/fi";
+import Header from "../components/Header.jsx";
+import Footer from "../components/Footer.jsx";
+import ProductCard from "../components/ProductCard.jsx";
+import FilterDrawer from "../components/FilterDrawer.jsx";
+import { useCart } from "../context/CartContext.jsx";
+import { getCachedProducts, getProducts } from "../data/productStore.js";
+import {
+  getStorefrontGridState,
+  useStorefrontGridState,
+  useStorefrontScrollRestoration,
+} from "../hooks/useStorefrontScrollRestoration.js";
+import { rankProducts } from "../utils/personalizationRanking.js";
+import { recordAddToCart } from "../utils/personalizationStore.js";
+import {
+  clampPriceRange,
+  filterProducts,
+  getCategoryOptions,
+  getPriceBounds,
+  getStorefrontCategory,
+  productMatchesCategory,
+} from "../utils/storefrontCategories.js";
+import "../styles/grid.css";
+import "../styles/category.css";
+
+const PAGE_SIZE = 24;
+
+const formatPrice = (price) => `KSh ${Number(price || 0).toLocaleString()}`;
+
+const CategoryPage = ({ slug }) => {
+  const config = getStorefrontCategory(slug);
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  useStorefrontScrollRestoration(location, navigationType);
+
+  const gridId = `category-${slug}`;
+  const [savedState] = useState(() => getStorefrontGridState(location.key, gridId));
+  const [products, setProducts] = useState(getCachedProducts);
+  const [loading, setLoading] = useState(() => getCachedProducts().length === 0);
+  const [priceRange, setPriceRange] = useState(savedState.priceRange || null);
+  const [selectedCategories, setSelectedCategories] = useState(savedState.categories || []);
+  const [visibleCount, setVisibleCount] = useState(savedState.visibleCount || PAGE_SIZE);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [notification, setNotification] = useState(null);
+  const { addToCart } = useCart();
+
+  useStorefrontGridState(location.key, gridId, { priceRange, categories: selectedCategories, visibleCount });
+
+  useEffect(() => {
+    let active = true;
+    getProducts()
+      .then((allProducts) => { if (active) setProducts(allProducts); })
+      .catch((error) => console.error("Error fetching products:", error))
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!notification) return undefined;
+    const timeoutId = window.setTimeout(() => setNotification(null), 3000);
+    return () => window.clearTimeout(timeoutId);
+  }, [notification]);
+
+  const pageProducts = useMemo(
+    () => rankProducts(products.filter((product) => productMatchesCategory(product, config))),
+    [products, config]
+  );
+  const bounds = useMemo(() => getPriceBounds(pageProducts), [pageProducts]);
+  const range = useMemo(() => clampPriceRange(priceRange, bounds), [priceRange, bounds]);
+  const categoryOptions = useMemo(() => getCategoryOptions(pageProducts, range), [pageProducts, range]);
+  const filteredProducts = useMemo(
+    () => filterProducts(pageProducts, { range, categories: selectedCategories }),
+    [pageProducts, range, selectedCategories]
+  );
+  const visibleProducts = filteredProducts.slice(0, visibleCount);
+  const hasActiveFilters = Boolean(priceRange) || selectedCategories.length > 0;
+
+  const closeDrawer = useCallback(() => setDrawerOpen(false), []);
+
+  const handleRangeChange = (next) => {
+    const clamped = clampPriceRange(next, bounds);
+    setPriceRange(clamped.min === bounds.min && clamped.max === bounds.max ? null : clamped);
+  };
+
+  const toggleCategory = (key) => {
+    setSelectedCategories((current) => (
+      current.includes(key) ? current.filter((item) => item !== key) : [...current, key]
+    ));
+  };
+
+  const clearFilters = () => {
+    setPriceRange(null);
+    setSelectedCategories([]);
+  };
+
+  const handleAddToCart = (product, quantity = 1) => {
+    recordAddToCart(product);
+    addToCart(product, quantity);
+    setNotification({ message: `Added ${quantity} ${quantity > 1 ? "items" : "item"} to cart`, product });
+  };
+
+  const handleShare = async (product) => {
+    const url = `${window.location.origin}/product/?category=${encodeURIComponent(product.category || "Uncategorized")}&pid=${product.id}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: product.name, text: product.description || `Check out this ${product.category || ""} from Loris Kenya!`, url });
+        setNotification({ message: "Product shared successfully!", product });
+      } else {
+        await navigator.clipboard.writeText(url);
+        setNotification({ message: "Link copied to clipboard!", product });
+      }
+    } catch (error) {
+      if (error?.name !== "AbortError") console.error("Share failed:", error);
+    }
+  };
+
+  return (
+    <>
+      <Helmet>
+        <title>{`Loris | ${config.title}`}</title>
+        <meta name="description" content={`Shop ${config.title} at Loris Kenya.`} />
+        <link rel="canonical" href={`https://www.loriskenya.com/${slug}`} />
+        <meta property="og:title" content={`Loris | ${config.title}`} />
+        <meta property="og:url" content={`https://www.loriskenya.com/${slug}`} />
+      </Helmet>
+      <Header />
+
+      <main id="grid-section" className="category-page">
+        <section className="category-hero">
+          <h1>{config.title}</h1>
+        </section>
+
+        <nav className="category-breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li><Link to="/">Home</Link></li>
+            <li aria-current="page">{config.label}</li>
+          </ol>
+        </nav>
+
+        <div className="category-toolbar">
+          <button
+            type="button"
+            className="category-filter-button"
+            onClick={() => setDrawerOpen(true)}
+            aria-haspopup="dialog"
+            aria-expanded={drawerOpen}
+            disabled={loading}
+          >
+            <FiSliders aria-hidden="true" />
+            FILTER
+            {hasActiveFilters && <span className="category-filter-dot" aria-label="Filters active" />}
+          </button>
+          <p className="category-count" aria-live="polite">
+            {loading ? "" : `${filteredProducts.length} ${filteredProducts.length === 1 ? "PRODUCT" : "PRODUCTS"}`}
+          </p>
+        </div>
+
+        {loading ? (
+          <div className="skeleton-grid">
+            {Array.from({ length: 12 }).map((_, index) => (
+              <div className="skeleton-card" key={index}>
+                <div className="skeleton-image" />
+                <div className="skeleton-text short" />
+                <div className="skeleton-text long" />
+              </div>
+            ))}
+          </div>
+        ) : filteredProducts.length === 0 ? (
+          <div className="no-products category-empty">
+            <p>No products found</p>
+            {hasActiveFilters && (
+              <button type="button" className="filter-drawer-clear" onClick={clearFilters}>Clear all filters</button>
+            )}
+          </div>
+        ) : (
+          <>
+            <div className="grid-container">
+              {visibleProducts.map((product) => (
+                <ProductCard
+                  key={product.id}
+                  product={product}
+                  formatPrice={formatPrice}
+                  onAddToCart={handleAddToCart}
+                  onShare={handleShare}
+                />
+              ))}
+            </div>
+            {visibleCount < filteredProducts.length && (
+              <div className="category-load-more">
+                <button type="button" className="view-collection-button" onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}>
+                  Load more
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </main>
+
+      {notification && (
+        <div className="cart-notification">
+          <div className="notification-content">
+            <div className="notification-icon">✓</div>
+            <div className="notification-message">
+              <strong>{notification.message}</strong>
+              <span className="product-name">{notification.product.name}</span>
+            </div>
+            <button className="notification-close" onClick={() => setNotification(null)}>×</button>
+          </div>
+        </div>
+      )}
+
+      <FilterDrawer
+        open={drawerOpen}
+        onClose={closeDrawer}
+        bounds={bounds}
+        range={range}
+        onRangeChange={handleRangeChange}
+        categoryOptions={categoryOptions}
+        selectedCategories={selectedCategories}
+        onToggleCategory={toggleCategory}
+        resultCount={filteredProducts.length}
+        onClear={clearFilters}
+      />
+
+      <Footer />
+    </>
+  );
+};
+
+export default CategoryPage;

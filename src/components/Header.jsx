@@ -1,4 +1,4 @@
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useEffect, useState, useRef } from "react";
 import logoImage from "../assets/lorislogo.png";
 import searchIcon from "../assets/search.png";
@@ -10,6 +10,7 @@ import { db, auth } from "../../firebase/firebaseConfig.js";
 import { getDoc, doc } from "firebase/firestore";
 import { getProducts } from "../data/productStore.js";
 import { saveStorefrontEntry } from "../hooks/useStorefrontScrollRestoration.js";
+import { isStorefrontPath, STOREFRONT_CATEGORIES } from "../utils/storefrontCategories.js";
 import { signOut } from "firebase/auth";
 import { FiLogOut, FiUser, FiSettings, FiShoppingBag } from "react-icons/fi";
 
@@ -186,7 +187,7 @@ const Header = () => {
 
   const handleSuggestionClick = (suggestion) => {
     if (suggestion.type === "product") {
-      const fromStorefront = location.pathname === "/" || location.pathname === "/all-products";
+      const fromStorefront = isStorefrontPath(location.pathname);
       if (fromStorefront) saveStorefrontEntry(location.key);
       navigate(`/product/?category=${encodeURIComponent(suggestion.category || "Uncategorized")}&pid=${suggestion.id}`, { state: { fromStorefront } });
     } else if (suggestion.type === "category") {
@@ -381,141 +382,149 @@ const Header = () => {
 
   return (
     <>
-      <nav ref={headerRef} className="header" aria-label="Main navigation">
-        <Link to="/">
-          <img className="loris-logo" src={logoImage} alt="Loris Logo" />
-        </Link>
+      <div ref={headerRef} className="site-header">
+        <nav className="header" aria-label="Main navigation">
+          <Link to="/">
+            <img className="loris-logo" src={logoImage} alt="Loris Logo" />
+          </Link>
 
-        <div className="searchbox">
-          <input
-            ref={searchInputRef}
-            type="text"
-            className="search-input"
-            autoComplete="off"
-            value={inputValue}
-            onChange={handleInputChange}
-            onKeyDown={handleKeyDown}
-            onFocus={() => inputValue.trim().length > 1 && setShowSuggestions(true)}
-          />
-          {inputValue === "" && (
-            <span className={`placeholder-text ${animate}`}>
-              {placeholders[index]}
-            </span>
-          )}
-          <button
-            type="button"
-            className="search-button-container"
-            aria-label="Search"
-            onClick={() => handleSearch()}
-          >
-            <img src={searchIcon} alt="" />
-          </button>
+          <div className="searchbox">
+            <input
+              ref={searchInputRef}
+              type="text"
+              className="search-input"
+              autoComplete="off"
+              value={inputValue}
+              onChange={handleInputChange}
+              onKeyDown={handleKeyDown}
+              onFocus={() => inputValue.trim().length > 1 && setShowSuggestions(true)}
+            />
+            {inputValue === "" && (
+              <span className={`placeholder-text ${animate}`}>
+                {placeholders[index]}
+              </span>
+            )}
+            <button
+              type="button"
+              className="search-button-container"
+              aria-label="Search"
+              onClick={() => handleSearch()}
+            >
+              <img src={searchIcon} alt="" />
+            </button>
 
-          {showSuggestions && (
-            <div className="search-suggestions" ref={suggestionsRef}>
-              {isLoading ? (
-                <div className="suggestion-loading">
-                  <p>Loading suggestions...</p>
-                </div>
-              ) : suggestions.length > 0 ? (
-                <ul>
-                  {suggestions.map((suggestion, index) => (
-                    <li
-                      key={`${suggestion.type}-${index}`}
-                      onClick={() => handleSuggestionClick(suggestion)}
-                      className={suggestion.type === "category" ? "category-suggestion" : ""}
-                    >
-                      {suggestion.type === "category" ? (
-                        <>
-                          <span className="suggestion-icon">🏷️</span>
-                          <span>Category: {suggestion.name}</span>
-                        </>
-                      ) : (
-                        <>
-                          <span className="suggestion-icon">🔍</span>
-                          <span className="product-suggestion">
-                            <strong>{suggestion.name}</strong>
-                            {suggestion.category && <small>{suggestion.category}</small>}
-                          </span>
-                        </>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              ) : recentSearches.length > 0 ? (
-                <div className="recent-searches">
-                  <h4>Recent Searches</h4>
+            {showSuggestions && (
+              <div className="search-suggestions" ref={suggestionsRef}>
+                {isLoading ? (
+                  <div className="suggestion-loading">
+                    <p>Loading suggestions...</p>
+                  </div>
+                ) : suggestions.length > 0 ? (
                   <ul>
-                    {recentSearches.map((term, index) => (
-                      <li key={index} onClick={() => handleSearch(term)}>
-                        <span className="suggestion-icon">⏱️</span>
-                        <span>{term}</span>
+                    {suggestions.map((suggestion, index) => (
+                      <li
+                        key={`${suggestion.type}-${index}`}
+                        onClick={() => handleSuggestionClick(suggestion)}
+                        className={suggestion.type === "category" ? "category-suggestion" : ""}
+                      >
+                        {suggestion.type === "category" ? (
+                          <>
+                            <span className="suggestion-icon">🏷️</span>
+                            <span>Category: {suggestion.name}</span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="suggestion-icon">🔍</span>
+                            <span className="product-suggestion">
+                              <strong>{suggestion.name}</strong>
+                              {suggestion.category && <small>{suggestion.category}</small>}
+                            </span>
+                          </>
+                        )}
                       </li>
                     ))}
                   </ul>
-                </div>
-              ) : (
-                <p className="no-suggestions">No matches found</p>
-              )}
-            </div>
-          )}
-        </div>
-
-        <div className="right">
-          <div className="nav-profile-container" ref={profileDropdownRef}>
-            <button
-              type="button"
-              className="profile-icon-wrapper"
-              aria-label={isAuthenticated ? "Open account menu" : "Sign in"}
-              onClick={() => isAuthenticated ? setShowProfileMenu(!showProfileMenu) : navigate("/login")}
-            >
-              <img src={profileIcon} alt="" />
-              {isAuthenticated && <span className="auth-indicator" />}
-            </button>
-
-            {isAuthenticated && showProfileMenu && (
-              <div className="profile-dropdown">
-                <div className="user-info">
-                  <span className="user-email">{currentUser.email}</span>
-                </div>
-
-                <div className="dropdown-divider"></div>
-
-                <div className="dropdown-menu">
-                  <Link to="/profile" className="dropdown-item">
-                    <FiUser /> My Account
-                  </Link>
-
-                  <Link to="/orders" className="dropdown-item">
-                    <FiShoppingBag /> My Orders
-                  </Link>
-
-                  {isAdmin && (
-                    <Link to="/admin" className="dropdown-item admin-link">
-                      <FiSettings />POS
-                    </Link>
-                  )}
-
-                  <button onClick={handleLogout} className="dropdown-item logout-btn">
-                    <FiLogOut /> Logout
-                  </button>
-                </div>
+                ) : recentSearches.length > 0 ? (
+                  <div className="recent-searches">
+                    <h4>Recent Searches</h4>
+                    <ul>
+                      {recentSearches.map((term, index) => (
+                        <li key={index} onClick={() => handleSearch(term)}>
+                          <span className="suggestion-icon">⏱️</span>
+                          <span>{term}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : (
+                  <p className="no-suggestions">No matches found</p>
+                )}
               </div>
             )}
           </div>
 
-          <Link to="/checkout" aria-label={`Shopping cart, ${cartItemCount} items`}>
-            <div className="cart-container">
-              <img ref={cartIconRef} src={cartIcon} alt="" />
-              {cartItemCount > 0 && (
-                <div className="cart-counter-container">
-                  <p>{cartItemCount > 999 ? "999+" : cartItemCount}</p>
+          <div className="right">
+            <div className="nav-profile-container" ref={profileDropdownRef}>
+              <button
+                type="button"
+                className="profile-icon-wrapper"
+                aria-label={isAuthenticated ? "Open account menu" : "Sign in"}
+                onClick={() => isAuthenticated ? setShowProfileMenu(!showProfileMenu) : navigate("/login")}
+              >
+                <img src={profileIcon} alt="" />
+                {isAuthenticated && <span className="auth-indicator" />}
+              </button>
+
+              {isAuthenticated && showProfileMenu && (
+                <div className="profile-dropdown">
+                  <div className="user-info">
+                    <span className="user-email">{currentUser.email}</span>
+                  </div>
+
+                  <div className="dropdown-divider"></div>
+
+                  <div className="dropdown-menu">
+                    <Link to="/profile" className="dropdown-item">
+                      <FiUser /> My Account
+                    </Link>
+
+                    <Link to="/orders" className="dropdown-item">
+                      <FiShoppingBag /> My Orders
+                    </Link>
+
+                    {isAdmin && (
+                      <Link to="/admin" className="dropdown-item admin-link">
+                        <FiSettings />POS
+                      </Link>
+                    )}
+
+                    <button onClick={handleLogout} className="dropdown-item logout-btn">
+                      <FiLogOut /> Logout
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
-          </Link>
-        </div>
-      </nav>
+
+            <Link to="/checkout" aria-label={`Shopping cart, ${cartItemCount} items`}>
+              <div className="cart-container">
+                <img ref={cartIconRef} src={cartIcon} alt="" />
+                {cartItemCount > 0 && (
+                  <div className="cart-counter-container">
+                    <p>{cartItemCount > 999 ? "999+" : cartItemCount}</p>
+                  </div>
+                )}
+              </div>
+            </Link>
+          </div>
+        </nav>
+        <nav className="header-categories" aria-label="Shop by category">
+          <NavLink to="/" end>Home</NavLink>
+          {STOREFRONT_CATEGORIES.map(({ slug, label }) => (
+            <NavLink key={slug} to={`/${slug}`}>{label}</NavLink>
+          ))}
+        </nav>
+      </div>
       <div className="header-spacer" aria-hidden="true" />
     </>
   );

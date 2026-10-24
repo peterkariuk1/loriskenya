@@ -512,7 +512,7 @@ const UploadProducts = () => {
                 </div>
                 <div className={`category-grid ${formErrors.category ? 'error' : ''}`}>
                   {[
-                    'Auto Perfumes', 'Body Care', 'Cologne', 'Diffusers', 
+                    'Auto Perfumes', 'Body Care', 'Candles', 'Cologne', 'Diffusers',
                     'Dmar', 'Frequence', 'Loris Perfumes', 'Lotion', 
                     'Mist', 'Niche Perfumes', 'Niche Diffusers', 
                     'Room Spray', 'Mystery Perfume', 'Others'

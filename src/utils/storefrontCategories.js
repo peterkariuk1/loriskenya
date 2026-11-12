@@ -22,7 +22,18 @@ export const STOREFRONT_CATEGORIES = [
   { slug: "body-care", label: "Body Care", title: "Body Care", categories: ["body care", "lotion", "mist"] },
 ];
 
-export const getStorefrontCategory = (slug) => STOREFRONT_CATEGORIES.find((item) => item.slug === slug) || null;
+// The "View all products" page. It mixes genders, so it also gets a "For" filter.
+export const ALL_PRODUCTS_CATEGORY = {
+  slug: "all-products",
+  label: "All products",
+  title: "All Loris Perfumes",
+  all: true,
+  genderFilter: true,
+};
+
+export const getStorefrontCategory = (slug) => (
+  [...STOREFRONT_CATEGORIES, ALL_PRODUCTS_CATEGORY].find((item) => item.slug === slug) || null
+);
 
 export const isStorefrontPath = (pathname) => (
   pathname === "/" || pathname === "/all-products" || STOREFRONT_CATEGORIES.some(({ slug }) => pathname === `/${slug}`)
@@ -30,6 +41,7 @@ export const isStorefrontPath = (pathname) => (
 
 export const productMatchesCategory = (product, config) => {
   if (!product || !config) return false;
+  if (config.all) return true;
   if (config.genders) return config.genders.includes(normalizeGender(product.gender));
   const category = normalizeValue(product.category);
   return config.categories.some((item) => normalizeValue(item) === category);
@@ -52,22 +64,39 @@ const inPriceRange = (product, range) => {
   return price >= range.min && price <= range.max;
 };
 
-// One option per distinct category on the page, counted after the price filter.
-export const getCategoryOptions = (products, range) => {
+const matchesSelection = (selected, value) => !selected.length || selected.includes(value);
+
+// One option per distinct category on the page, counted after the price (and "For") filters.
+export const getCategoryOptions = (products, range, genders = []) => {
   const options = new Map();
   products.forEach((product) => {
     const key = normalizeValue(product.category);
     if (!key) return;
     const option = options.get(key) || { key, label: String(product.category).trim(), count: 0 };
-    if (inPriceRange(product, range)) option.count += 1;
+    if (inPriceRange(product, range) && matchesSelection(genders, normalizeGender(product.gender))) option.count += 1;
     options.set(key, option);
   });
   return [...options.values()].sort((a, b) => a.label.localeCompare(b.label));
 };
 
-export const filterProducts = (products, { range, categories = [] }) => {
-  const selected = new Set(categories);
-  return products.filter((product) => (
-    inPriceRange(product, range) && (!selected.size || selected.has(normalizeValue(product.category)))
-  ));
-};
+export const GENDER_OPTIONS = [
+  { key: "men", label: "Men" },
+  { key: "women", label: "Women" },
+  { key: "unisex", label: "Unisex" },
+];
+
+// "For" options, counted after the price and category filters.
+export const getGenderOptions = (products, range, categories = []) => GENDER_OPTIONS.map((option) => ({
+  ...option,
+  count: products.filter((product) => (
+    normalizeGender(product.gender) === option.key
+    && inPriceRange(product, range)
+    && matchesSelection(categories, normalizeValue(product.category))
+  )).length,
+}));
+
+export const filterProducts = (products, { range, categories = [], genders = [] }) => products.filter((product) => (
+  inPriceRange(product, range)
+  && matchesSelection(categories, normalizeValue(product.category))
+  && matchesSelection(genders, normalizeGender(product.gender))
+));

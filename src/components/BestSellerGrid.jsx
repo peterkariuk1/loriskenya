@@ -1,7 +1,8 @@
 import "../styles/grid.css";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import shareIcon from "../assets/share-icon.png";
 import ProductCard from "./ProductCard";
+import GridViewMore from "./GridViewMore";
 import EditorialHeading from "./EditorialHeading";
 import { useCart } from "../context/CartContext.jsx";
 import { getCachedProducts, getProducts } from "../data/productStore.js";
@@ -20,7 +21,7 @@ const BestSellerGrid = () => {
   const [loading, setLoading] = useState(() => getCachedProducts().length === 0);
   const [visibleCount, setVisibleCount] = useState(savedGridState.visibleCount || 8);
   const [visibleProducts, setVisibleProducts] = useState(() => rankProducts(getCachedProducts().filter((product) => product.isBestSeller === true).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(0, savedGridState.visibleCount || 8));
-  const [isAllLoaded, setIsAllLoaded] = useState(false);
+  const gridRef = useRef(null);
   useStorefrontGridState(location.key, "home-best-sellers", { visibleCount });
   useEffect(() => {
     const saved = getStorefrontGridState(location.key, "home-best-sellers").visibleCount;
@@ -54,7 +55,6 @@ const BestSellerGrid = () => {
         const rankedProducts = rankProducts(bestSellerProducts);
         setProducts(rankedProducts);
         setVisibleProducts(rankedProducts.slice(0, visibleCount));
-        setIsAllLoaded(visibleCount >= bestSellerProducts.length);
         
         
       } catch (error) {
@@ -71,12 +71,7 @@ const BestSellerGrid = () => {
   useEffect(() => {
     const slicedProducts = products.slice(0, visibleCount);
     setVisibleProducts(slicedProducts);
-    setIsAllLoaded(visibleCount >= products.length);
   }, [visibleCount, products]);
-
-  const handleViewMore = () => {
-    setVisibleCount((prev) => prev + 12);
-  };
 
   function capitalizeWords(str) {
     if (!str) return "";
@@ -274,7 +269,7 @@ const BestSellerGrid = () => {
       {visibleProducts.length === 0 ? (
         <p className="no-products-message">No best seller products available at the moment.</p>
       ) : (
-        <div className="grid-container">
+        <div className="grid-container" ref={gridRef}>
           {visibleProducts.map((product) => (
             <ProductCard
               key={product.id}
@@ -364,10 +359,15 @@ const BestSellerGrid = () => {
         </div>
       )}
       
-      {!isAllLoaded && visibleProducts.length > 0 && (
-        <button className="view-collection-button" onClick={handleViewMore}>
-          View Collection
-        </button>
+      {visibleProducts.length > 0 && (
+        <GridViewMore
+          gridRef={gridRef}
+          visibleCount={visibleCount}
+          total={products.length}
+          onShowMore={setVisibleCount}
+          viewAllTo="/all-products"
+          viewAllLabel="View all products"
+        />
       )}
     </section>
   );

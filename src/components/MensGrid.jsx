@@ -1,7 +1,8 @@
 import "../styles/grid.css";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import shareIcon from "../assets/share-icon.png";
 import ProductCard from "./ProductCard";
+import GridViewMore from "./GridViewMore";
 import EditorialHeading from "./EditorialHeading";
 import { useCart } from "../context/CartContext.jsx";
 import { getCachedProducts, getProducts } from "../data/productStore.js";
@@ -20,7 +21,7 @@ const MenPerfumes = () => {
   const [loading, setLoading] = useState(() => getCachedProducts().length === 0);
   const [visibleCount, setVisibleCount] = useState(savedGridState.visibleCount || 8);
   const [visibleProducts, setVisibleProducts] = useState(() => rankProducts(getCachedProducts().filter((product) => product.gender === "men").sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(0, savedGridState.visibleCount || 8));
-  const [isAllLoaded, setIsAllLoaded] = useState(false);
+  const gridRef = useRef(null);
   useStorefrontGridState(location.key, "home-men", { visibleCount });
   useEffect(() => {
     const saved = getStorefrontGridState(location.key, "home-men").visibleCount;
@@ -54,7 +55,6 @@ const MenPerfumes = () => {
         const rankedProducts = rankProducts(menProducts);
         setProducts(rankedProducts);
         setVisibleProducts(rankedProducts.slice(0, visibleCount));
-        setIsAllLoaded(visibleCount >= menProducts.length);
 
       } catch (error) {
         console.error("Error fetching men's products:", error);
@@ -70,12 +70,7 @@ const MenPerfumes = () => {
   useEffect(() => {
     const slicedProducts = products.slice(0, visibleCount);
     setVisibleProducts(slicedProducts);
-    setIsAllLoaded(visibleCount >= products.length);
   }, [visibleCount, products]);
-
-  const handleViewMore = () => {
-    setVisibleCount((prev) => prev + 12);
-  };
 
   function capitalizeWords(str) {
     if (!str) return "";
@@ -282,7 +277,7 @@ const MenPerfumes = () => {
           No men's perfumes available at the moment.
         </p>
       ) : (
-        <div className="grid-container">
+        <div className="grid-container" ref={gridRef}>
           {visibleProducts.map((product) => (
             <ProductCard
               key={product.id}
@@ -395,10 +390,15 @@ const MenPerfumes = () => {
         </div>
       )}
 
-      {!isAllLoaded && visibleProducts.length > 0 && (
-        <button className="view-collection-button" onClick={handleViewMore}>
-          View Collection
-        </button>
+      {visibleProducts.length > 0 && (
+        <GridViewMore
+          gridRef={gridRef}
+          visibleCount={visibleCount}
+          total={products.length}
+          onShowMore={setVisibleCount}
+          viewAllTo="/men"
+          viewAllLabel="View all men's perfumes"
+        />
       )}
     </section>
   );

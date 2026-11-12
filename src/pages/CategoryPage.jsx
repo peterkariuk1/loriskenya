@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useLocation, useNavigationType } from "react-router-dom";
+import { Link, useLocation, useNavigationType, useSearchParams } from "react-router-dom";
 import { Helmet } from "react-helmet";
 import { FiSliders } from "react-icons/fi";
 import Header from "../components/Header.jsx";
@@ -19,8 +19,10 @@ import {
   clampPriceRange,
   filterProducts,
   getCategoryOptions,
+  getGenderOptions,
   getPriceBounds,
   getStorefrontCategory,
+  normalizeValue,
   productMatchesCategory,
 } from "../utils/storefrontCategories.js";
 import "../styles/grid.css";
@@ -34,6 +36,7 @@ const CategoryPage = ({ slug }) => {
   const config = getStorefrontCategory(slug);
   const location = useLocation();
   const navigationType = useNavigationType();
+  const [searchParams] = useSearchParams();
   useStorefrontScrollRestoration(location, navigationType);
 
   const gridId = `category-${slug}`;
@@ -41,13 +44,22 @@ const CategoryPage = ({ slug }) => {
   const [products, setProducts] = useState(getCachedProducts);
   const [loading, setLoading] = useState(() => getCachedProducts().length === 0);
   const [priceRange, setPriceRange] = useState(savedState.priceRange || null);
-  const [selectedCategories, setSelectedCategories] = useState(savedState.categories || []);
+  // Product pages link back with ?category=, which preselects that category.
+  const [selectedCategories, setSelectedCategories] = useState(() => (
+    savedState.categories || (searchParams.get("category") ? [normalizeValue(searchParams.get("category"))] : [])
+  ));
+  const [selectedGenders, setSelectedGenders] = useState(savedState.genders || []);
   const [visibleCount, setVisibleCount] = useState(savedState.visibleCount || PAGE_SIZE);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [notification, setNotification] = useState(null);
   const { addToCart } = useCart();
 
-  useStorefrontGridState(location.key, gridId, { priceRange, categories: selectedCategories, visibleCount });
+  useStorefrontGridState(location.key, gridId, {
+    priceRange,
+    categories: selectedCategories,
+    genders: selectedGenders,
+    visibleCount,
+  });
 
   useEffect(() => {
     let active = true;
@@ -70,13 +82,20 @@ const CategoryPage = ({ slug }) => {
   );
   const bounds = useMemo(() => getPriceBounds(pageProducts), [pageProducts]);
   const range = useMemo(() => clampPriceRange(priceRange, bounds), [priceRange, bounds]);
-  const categoryOptions = useMemo(() => getCategoryOptions(pageProducts, range), [pageProducts, range]);
+  const categoryOptions = useMemo(
+    () => getCategoryOptions(pageProducts, range, selectedGenders),
+    [pageProducts, range, selectedGenders]
+  );
+  const genderOptions = useMemo(
+    () => (config.genderFilter ? getGenderOptions(pageProducts, range, selectedCategories) : undefined),
+    [config, pageProducts, range, selectedCategories]
+  );
   const filteredProducts = useMemo(
-    () => filterProducts(pageProducts, { range, categories: selectedCategories }),
-    [pageProducts, range, selectedCategories]
+    () => filterProducts(pageProducts, { range, categories: selectedCategories, genders: selectedGenders }),
+    [pageProducts, range, selectedCategories, selectedGenders]
   );
   const visibleProducts = filteredProducts.slice(0, visibleCount);
-  const hasActiveFilters = Boolean(priceRange) || selectedCategories.length > 0;
+  const hasActiveFilters = Boolean(priceRange) || selectedCategories.length > 0 || selectedGenders.length > 0;
 
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
 
@@ -85,15 +104,18 @@ const CategoryPage = ({ slug }) => {
     setPriceRange(clamped.min === bounds.min && clamped.max === bounds.max ? null : clamped);
   };
 
-  const toggleCategory = (key) => {
-    setSelectedCategories((current) => (
+  const toggleIn = (setSelected) => (key) => {
+    setSelected((current) => (
       current.includes(key) ? current.filter((item) => item !== key) : [...current, key]
     ));
   };
+  const toggleCategory = toggleIn(setSelectedCategories);
+  const toggleGender = toggleIn(setSelectedGenders);
 
   const clearFilters = () => {
     setPriceRange(null);
     setSelectedCategories([]);
+    setSelectedGenders([]);
   };
 
   const handleAddToCart = (product, quantity = 1) => {
@@ -221,6 +243,9 @@ const CategoryPage = ({ slug }) => {
         categoryOptions={categoryOptions}
         selectedCategories={selectedCategories}
         onToggleCategory={toggleCategory}
+        genderOptions={genderOptions}
+        selectedGenders={selectedGenders}
+        onToggleGender={toggleGender}
         resultCount={filteredProducts.length}
         onClear={clearFilters}
       />

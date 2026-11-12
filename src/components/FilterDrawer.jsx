@@ -39,6 +39,30 @@ const PriceInput = ({ label, value, onCommit }) => (
   </label>
 );
 
+// Checkbox list with small counts; options with nothing to show are hidden unless selected.
+const OptionList = ({ options, selected, onToggle, emptyText }) => {
+  const visibleOptions = options.filter((option) => option.count > 0 || selected.includes(option.key));
+  if (visibleOptions.length === 0) return <p className="filter-empty">{emptyText}</p>;
+  return (
+    <ul className="filter-category-list">
+      {visibleOptions.map((option) => (
+        <li key={option.key}>
+          <label className={option.count === 0 ? "disabled" : ""}>
+            <input
+              type="checkbox"
+              checked={selected.includes(option.key)}
+              disabled={option.count === 0 && !selected.includes(option.key)}
+              onChange={() => onToggle(option.key)}
+            />
+            <span className="filter-category-label">{option.label}</span>
+            <span className="filter-category-count">{option.count}</span>
+          </label>
+        </li>
+      ))}
+    </ul>
+  );
+};
+
 const FilterDrawer = ({
   open,
   onClose,
@@ -48,6 +72,9 @@ const FilterDrawer = ({
   categoryOptions,
   selectedCategories,
   onToggleCategory,
+  genderOptions,
+  selectedGenders = [],
+  onToggleGender,
   resultCount,
   onClear,
 }) => {
@@ -81,10 +108,6 @@ const FilterDrawer = ({
     if (!Number.isFinite(next)) return;
     onRangeChange({ min: range.min, max: Math.max(next, range.min) });
   };
-
-  const visibleOptions = categoryOptions.filter(
-    (option) => option.count > 0 || selectedCategories.includes(option.key)
-  );
 
   return (
     <div className={`filter-drawer-root${open ? " open" : ""}`} inert={!open}>
@@ -140,27 +163,24 @@ const FilterDrawer = ({
           </FilterSection>
 
           <FilterSection id="filter-categories" title="Categories">
-            {visibleOptions.length === 0 ? (
-              <p className="filter-empty">No categories in this price range</p>
-            ) : (
-              <ul className="filter-category-list">
-                {visibleOptions.map((option) => (
-                  <li key={option.key}>
-                    <label className={option.count === 0 ? "disabled" : ""}>
-                      <input
-                        type="checkbox"
-                        checked={selectedCategories.includes(option.key)}
-                        disabled={option.count === 0 && !selectedCategories.includes(option.key)}
-                        onChange={() => onToggleCategory(option.key)}
-                      />
-                      <span className="filter-category-label">{option.label}</span>
-                      <span className="filter-category-count">{option.count}</span>
-                    </label>
-                  </li>
-                ))}
-              </ul>
-            )}
+            <OptionList
+              options={categoryOptions}
+              selected={selectedCategories}
+              onToggle={onToggleCategory}
+              emptyText="No categories in this price range"
+            />
           </FilterSection>
+
+          {genderOptions && (
+            <FilterSection id="filter-genders" title="For">
+              <OptionList
+                options={genderOptions}
+                selected={selectedGenders}
+                onToggle={onToggleGender}
+                emptyText="No products in this price range"
+              />
+            </FilterSection>
+          )}
         </div>
 
         <div className="filter-drawer-footer">

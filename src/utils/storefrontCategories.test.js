@@ -4,6 +4,7 @@ import {
   clampPriceRange,
   filterProducts,
   getCategoryOptions,
+  getGenderOptions,
   getPriceBounds,
   getStorefrontCategory,
   productMatchesCategory,
@@ -46,4 +47,14 @@ test("filters by price and any selected category", () => {
   const result = filterProducts(products, { range: { min: 0, max: 2000 }, categories: ["diffuser", "room spray"] });
   assert.deepEqual(result.map((p) => p.id), ["a", "b"]);
   assert.equal(filterProducts(products, { range: { min: 0, max: 5000 } }).length, products.length);
+});
+
+test("all-products page includes everything and filters by gender", () => {
+  const config = getStorefrontCategory("all-products");
+  assert.equal(products.every((p) => productMatchesCategory(p, config)), true);
+  const range = { min: 0, max: 5000 };
+  assert.deepEqual(getGenderOptions(products, range).map((o) => o.count), [1, 1, 4]);
+  assert.deepEqual(getGenderOptions(products, range, ["cologne"]).map((o) => o.count), [1, 0, 0]);
+  assert.deepEqual(filterProducts(products, { range, genders: ["women"] }).map((p) => p.id), ["e"]);
+  assert.equal(getCategoryOptions(products, range, ["men"]).find((o) => o.key === "diffuser").count, 0);
 });

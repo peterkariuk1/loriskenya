@@ -1007,3 +1007,24 @@
     opacity: 1;
   }
 }
+
+/* Homepage grid footer: "View more" button plus a link to the category page. */
+.grid-view-more {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.grid-view-more .view-collection-button[aria-busy="true"] {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+.grid-view-all-link {
+  font-size: 13px;
+  color: var(--color-text-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

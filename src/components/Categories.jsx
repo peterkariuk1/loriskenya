@@ -9,8 +9,8 @@ import EditorialHeading from "./EditorialHeading";
 import { STOREFRONT_CATEGORIES } from "../utils/storefrontCategories.js";
 
 const tileImages = {
-    women: ladiesImage,
-    men: menImage,
+    "women-perfumes": ladiesImage,
+    "men-perfumes": menImage,
     "house-fragrances": diffuserImage,
     colognes: cologneImage,
     "body-care": bodyCareImage,
@@ -20,7 +20,8 @@ function Categories() {
     return (
         <div className="filters-section">
             <div className="category-section">
-                <EditorialHeading className="section-title">
+                {/* The home page's single H1; .section-title fixes its size, weight and margins. */}
+                <EditorialHeading as="h1" className="section-title">
                     Browse Categories
                 </EditorialHeading>
                 <div className="slider-wrapper">

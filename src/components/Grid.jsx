@@ -10,6 +10,7 @@ import { getStorefrontGridState, useStorefrontGridState } from "../hooks/useStor
 import { isDefaultGridSort, rankProducts } from "../utils/personalizationRanking.js";
 import { recordAddToCart } from "../utils/personalizationStore.js";
 import { isProductAvailable } from "../utils/inventory.js";
+import { productPath } from "../seo/seoData.js";
 
 const Grid = () => {
   const [searchParams] = useSearchParams();
@@ -133,7 +134,7 @@ const Grid = () => {
   // Share product function
   const handleShare = async (product) => {
     // Construct a shareable URL with the new format
-    const productUrl = `${window.location.origin}/product/?category=${encodeURIComponent(product.category || "Uncategorized")}&pid=${product.id}`;
+    const productUrl = `${window.location.origin}${productPath(product)}`;
     
     // Product details for sharing
     const title = capitalizeWords(product.name);

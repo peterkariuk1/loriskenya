@@ -32,7 +32,8 @@ const Banner = () => {
           style={index === activeIndex ? { backgroundImage: `url(${img.url})` } : undefined}
         >
           <div className={`banner-overlay ${img.theme}-text`}>
-            <h1>{img.text1}</h1>
+            {/* h2, not h1: every slide is in the DOM and the page should have one H1. Same look via banner.css. */}
+            <h2 className="banner-kicker">{img.text1}</h2>
             <h3> {img.text2}</h3>
             <button onClick={scrollToGrid} className="cta-banner-button">
               Shop Now

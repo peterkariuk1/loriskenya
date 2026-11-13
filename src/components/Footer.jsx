@@ -1,6 +1,7 @@
 import "../styles/footer.css";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { STOREFRONT_CATEGORIES } from "../utils/storefrontCategories.js";
 import { doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { db } from "../../firebase/firebaseConfig.js";
 import addToCartIcon from "../assets/shopping.png";
@@ -146,8 +147,9 @@ const Footer = () => {
           <h3>Explore</h3>
           <Link to="/">Home</Link>
           <Link to="/all-products">Shop All</Link>
-          <Link to="/?category=Women">Women</Link>
-          <Link to="/?category=Men">Men</Link>
+          {STOREFRONT_CATEGORIES.map(({ slug, label }) => (
+            <Link key={slug} to={`/${slug}`}>{label}</Link>
+          ))}
         </nav>
 
         <nav className="footer-column" aria-label="Customer support">

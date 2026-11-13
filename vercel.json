@@ -1,15 +1,62 @@
 {
   "redirects": [
     {
-      "source": "www.loriskenya.com",
-      "destination": "https://loriskenya.com",
+      "source": "/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "loriskenya.com"
+        }
+      ],
+      "destination": "https://loriskenya.co.ke/:path*",
       "permanent": true
+    },
+    {
+      "source": "/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.loriskenya.com"
+        }
+      ],
+      "destination": "https://loriskenya.co.ke/:path*",
+      "permanent": true
+    },
+    {
+      "source": "/women",
+      "destination": "/women-perfumes",
+      "permanent": true
+    },
+    {
+      "source": "/men",
+      "destination": "/men-perfumes",
+      "permanent": true
+    }
+  ],
+  "headers": [
+    {
+      "source": "/(admin|checkout|cart|login|register|reset|orders|order-success|profile|load-test)",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
+    },
+    {
+      "source": "/(admin|checkout|cart|login|register|reset|orders|order-success|profile|load-test)/(.*)",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
     }
   ],
   "rewrites": [
     {
       "source": "/(.*)",
-      "destination": "/index.html"
+      "destination": "/app-shell.html"
     }
   ]
 }

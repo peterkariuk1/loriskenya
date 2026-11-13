@@ -94,3 +94,9 @@ select {
   transform: scale(1.05);
   cursor: pointer;
 }
+
+/* Product name link inside cards: looks exactly like the plain heading text. */
+.product-card-link {
+  color: inherit;
+  text-decoration: none;
+}

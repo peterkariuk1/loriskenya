@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo } from "react";
 import { useParams, useSearchParams, Link, useNavigate, useLocation, useNavigationType } from "react-router-dom";
 import { db } from "../../firebase/firebaseConfig.js";
 import { doc, getDoc } from "firebase/firestore";
@@ -8,7 +8,25 @@ import logoImage from "../assets/lorislogo.png";
 import shareIcon from "../assets/share-icon.png";
 import categoryIcon from "../assets/category-icon.png";
 import { getStockQuantity, isProductAvailable } from "../utils/inventory";
-import { getCachedProduct, updateCachedProduct } from "../data/productStore.js";
+import { getCachedProduct, getCachedProducts, getProducts, updateCachedProduct } from "../data/productStore.js";
+import ProductCard from "../components/ProductCard.jsx";
+import EditorialHeading from "../components/EditorialHeading.jsx";
+import { recordAddToCart } from "../utils/personalizationStore.js";
+import Seo from "../seo/Seo.jsx";
+import {
+  breadcrumbJsonLd,
+  getProductAlt,
+  getProductBreadcrumbs,
+  getProductIdFromParam,
+  getProductImageUrl,
+  getProductSeo,
+  getRelatedProducts,
+  NOINDEX,
+  productJsonLd,
+  productPath,
+} from "../seo/seoData.js";
+import "../styles/grid.css";
+import "../styles/category.css";
 import WhatsAppOrderButton from "../components/WhatsAppOrderButton.jsx";
 import OfferPrice from "../components/OfferPrice.jsx";
 import { useStorefrontOffers } from "../data/offerStore.js";
@@ -36,11 +54,12 @@ const Product = () => {
   // Use both route params (for backward compatibility) and search params
   const { id: routeId } = useParams();
   const [searchParams] = useSearchParams();
-  const productId = searchParams.get("pid") || routeId; // Use query param or fallback to route param
-  const categoryFromUrl = searchParams.get("category");
+  const productId = searchParams.get("pid") || getProductIdFromParam(routeId); // Old ?pid= links, or /product/<slug>-<id>
 
   const navigate = useNavigate();
   const location = useLocation();
+  // Category for the back button: old links carried it in the URL, new ones in history state.
+  const categoryFromUrl = searchParams.get("category") || location.state?.category || null;
   const navigationType = useNavigationType();
   const { addToCart } = useCart();
   const [product, setProduct] = useState(() => productId ? getCachedProduct(productId) : null);
@@ -54,6 +73,28 @@ const Product = () => {
   const [isDescriptionExpanded, setIsDescriptionExpanded] = useState(false);
   const offers = useStorefrontOffers();
   const [offerOpen, setOfferOpen] = useState(false);
+  const [allProducts, setAllProducts] = useState(getCachedProducts);
+
+  useEffect(() => {
+    let active = true;
+    getProducts()
+      .then((products) => { if (active) setAllProducts(products); })
+      .catch((err) => console.error("Error fetching related products:", err));
+    return () => { active = false; };
+  }, []);
+
+  const relatedProducts = useMemo(() => getRelatedProducts(product, allProducts), [product, allProducts]);
+
+  // Every product has one URL: send old /product/<id> and /product/?pid= links to it.
+  useEffect(() => {
+    if (!product || product.id !== productId) return;
+    const canonicalPath = productPath(product);
+    if (location.pathname === canonicalPath && !location.search) return;
+    navigate(canonicalPath + location.hash, {
+      replace: true,
+      state: { ...location.state, category: categoryFromUrl },
+    });
+  }, [product, productId, location.pathname, location.search, location.hash, location.state, categoryFromUrl, navigate]);
 
   useLayoutEffect(() => {
     if (navigationType === "PUSH") window.scrollTo({ top: 0, left: 0, behavior: "instant" });
@@ -127,14 +168,29 @@ const Product = () => {
     }
   };
 
-  // Share product
-  const handleShare = async () => {
-    if (!product) return;
+  const handleRelatedAddToCart = (item, itemQuantity = 1) => {
+    recordAddToCart(item);
+    if (!addToCart(item, itemQuantity)) {
+      setNotification({ visible: true, message: "This product is out of stock." });
+      return;
+    }
+    setNotification({
+      visible: true,
+      message: `Added ${itemQuantity} ${itemQuantity > 1 ? 'items' : 'item'} to cart`,
+    });
+    setTimeout(() => {
+      setNotification(prev => ({ ...prev, visible: false }));
+    }, 3000);
+  };
 
-    const productUrl = `${window.location.origin}/product/${product.id}`;
-    const title = capitalizeWords(product.name);
-    const text = product.description ||
-      `Check out this ${product.category || ''} perfume from Loris Kenya!`;
+  // Share product (this one, or a related product card)
+  const handleShare = async (target = product) => {
+    if (!target) return;
+
+    const productUrl = `${window.location.origin}${productPath(target)}`;
+    const title = capitalizeWords(target.name);
+    const text = target.description ||
+      `Check out this ${target.category || ''} perfume from Loris Kenya!`;
 
     if (navigator.share) {
       try {
@@ -227,6 +283,7 @@ const Product = () => {
   if (error || !product) {
     return (
       <div className="product-page error">
+        <Seo title="Product not found | Loris Kenya" robots={NOINDEX} />
         <div className="product-page-header">
           <Link to="/">
             <img src={logoImage} alt="Loris Perfume" className="logo" />
@@ -242,8 +299,20 @@ const Product = () => {
     );
   }
 
+  const displayPrice = getDisplayPrice(product, offers).price;
+  const productSeo = getProductSeo(product, displayPrice);
+  const breadcrumbs = getProductBreadcrumbs(product);
+
   return (
     <div className="product-page">
+      <Seo
+        title={productSeo.title}
+        description={productSeo.description}
+        path={productPath(product)}
+        image={getProductImageUrl(product)}
+        type="product"
+        jsonLd={[productJsonLd(product, displayPrice), breadcrumbJsonLd(breadcrumbs)]}
+      />
       {/* Notification */}
       {notification.visible && (
         <div className="cart-notification">
@@ -274,6 +343,15 @@ const Product = () => {
         <button onClick={handleBackNavigation} className="back-link">
           {"<"} Back to {categoryFromUrl ? `${categoryFromUrl} Products` : 'Products'}
         </button>
+        <nav className="category-breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            {breadcrumbs.map((item, index) => (
+              index === breadcrumbs.length - 1
+                ? <li key={item.path} aria-current="page">{item.name}</li>
+                : <li key={item.path}><Link to={item.path}>{item.name}</Link></li>
+            ))}
+          </ol>
+        </nav>
       </div>
 
       <div className="product-page-container">
@@ -281,7 +359,12 @@ const Product = () => {
         <div className="product-page-image">
           <img
             src={getProductImage(product)}
-            alt={product.name}
+            alt={getProductAlt(product)}
+            width="320"
+            height="320"
+            loading="eager"
+            fetchPriority="high"
+            decoding="async"
             onError={(e) => {
               e.target.onerror = null;
               e.target.src = "https://placehold.co/300x300?text=No+Image";
@@ -354,7 +437,7 @@ const Product = () => {
 
             <WhatsAppOrderButton product={product} quantity={quantity} className="add-to-cart-btn" />
 
-            <button className="product-share-btn" onClick={handleShare}>
+            <button className="product-share-btn" onClick={() => handleShare()}>
               <img src={shareIcon} alt="Share" />
               Share
             </button>
@@ -367,6 +450,28 @@ const Product = () => {
           )}
         </div>
       </div>
+
+      {relatedProducts.length > 0 && (
+        <section className="product-related" aria-label="You may also like">
+          <div className="product-related-heading">
+            <EditorialHeading className="section-title">You may also like</EditorialHeading>
+          </div>
+          <div className="grid-container">
+            {relatedProducts.map((item) => (
+              <ProductCard
+                key={item.id}
+                product={item}
+                formatPrice={formatPrice}
+                onAddToCart={handleRelatedAddToCart}
+                onShare={handleShare}
+              />
+            ))}
+          </div>
+          <p className="product-related-more">
+            <Link to={breadcrumbs[1].path}>Shop all {breadcrumbs[1].name}</Link>
+          </p>
+        </section>
+      )}
     </div>
   );
 };

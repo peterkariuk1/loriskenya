@@ -383,3 +383,23 @@
     gap: 8px;
   }
 }
+
+/* Related products (new section; existing rules above are unchanged) */
+.product-related {
+  margin: 48px 0 32px;
+}
+
+.product-related-heading {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 28px;
+}
+
+.product-related-more {
+  text-align: center;
+  font-size: 14px;
+}
+
+.product-related-more a {
+  color: var(--primary-color);
+}

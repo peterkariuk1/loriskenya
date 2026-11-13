@@ -23,9 +23,9 @@ test("maps routes to the right products regardless of case or plurality", () => 
   const ids = (slug) => products.filter((p) => productMatchesCategory(p, getStorefrontCategory(slug))).map((p) => p.id);
   assert.deepEqual(ids("house-fragrances"), ["a", "b", "c", "f"]);
   assert.deepEqual(ids("colognes"), ["d"]);
-  assert.deepEqual(ids("men"), ["d"]);
-  assert.deepEqual(ids("women"), ["e"]);
-  assert.equal(productMatchesCategory({ gender: "female" }, getStorefrontCategory("women")), true);
+  assert.deepEqual(ids("men-perfumes"), ["d"]);
+  assert.deepEqual(ids("women-perfumes"), ["e"]);
+  assert.equal(productMatchesCategory({ gender: "female" }, getStorefrontCategory("women-perfumes")), true);
 });
 
 test("price bounds come from the page's products", () => {

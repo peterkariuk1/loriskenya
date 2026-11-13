@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { doc, serverTimestamp, updateDoc } from "firebase/firestore";
 import axios from "axios";
 import { db } from "../../firebase/firebaseConfig";
+import { getImageFileName } from "../seo/seoData.js";
 import { buildProductVector, VECTOR_VERSION } from "../utils/productVector.js";
 import { PRODUCT_FORM_CATEGORIES, PRODUCT_FORM_GENDERS } from "../data/productCategories.js";
 import {
@@ -13,9 +14,9 @@ import {
 // Same image upload endpoint as the add-product form.
 const BACKEND_URL = "https://loriskenya-backend.onrender.com/api";
 
-const uploadProductImage = async (file) => {
+const uploadProductImage = async (file, productName) => {
   const body = new FormData();
-  body.append("image", file);
+  body.append("image", file, getImageFileName(productName, file));
   body.append("category", "products");
   const response = await axios.post(`${BACKEND_URL}/storage/upload`, body, {
     headers: { "Content-Type": "multipart/form-data" },
@@ -103,7 +104,7 @@ const ProductEditModal = ({ product, onClose, onSaved }) => {
         description: form.description,
       };
       if (imageFile) {
-        const uploaded = await uploadProductImage(imageFile);
+        const uploaded = await uploadProductImage(imageFile, form.name);
         updates.image = uploaded.fileUrl;
         updates.fileName = uploaded.fileName;
       }

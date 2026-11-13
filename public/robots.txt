@@ -1,33 +1,31 @@
-# robots.txt for https://loriskenya.com
+# robots.txt for https://loriskenya.co.ke
+# Private pages are also sent with "X-Robots-Tag: noindex" (vercel.json) and a noindex meta tag.
 User-agent: *
-Allow: /
-Allow: /all-products
-
-# Disallow private and sensitive areas
-Disallow: /admin/
-Disallow: /profile
+Disallow: /admin
 Disallow: /checkout
-Disallow: /order-success
-Disallow: /orders
+Disallow: /cart
 Disallow: /login
 Disallow: /register
-Disallow: /reset-password
+Disallow: /reset
+Disallow: /orders
+Disallow: /order-success
+Disallow: /profile
+Disallow: /load-test
 
-# Disallow Dynamic Search Results
-Disallow: /all-products?search=
-
-# Allow indexing of product categories
-Allow: /all-products?category=
-
-# Don't index multiple sort orders of the same content
-Disallow: /all-products?sort=
-
-# Set crawl delay for heavy bots (optional)
+# Heavy SEO crawlers: same rules, slower pace.
 User-agent: AhrefsBot
-Crawl-delay: 10
-
 User-agent: SemrushBot
 Crawl-delay: 10
+Disallow: /admin
+Disallow: /checkout
+Disallow: /cart
+Disallow: /login
+Disallow: /register
+Disallow: /reset
+Disallow: /orders
+Disallow: /order-success
+Disallow: /profile
+Disallow: /load-test
 
-# Point to your XML sitemap
-Sitemap: https://loriskenya.com/sitemap.xml
+# Generated at build time from Firestore by scripts/prerender.js
+Sitemap: https://loriskenya.co.ke/sitemap.xml

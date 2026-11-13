@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useLocation, useNavigationType, useSearchParams } from "react-router-dom";
-import { Helmet } from "react-helmet";
+import { Link, Navigate, useLocation, useNavigationType, useSearchParams } from "react-router-dom";
+import Seo from "../seo/Seo.jsx";
+import { breadcrumbJsonLd, getCategoryBreadcrumbs, productPath } from "../seo/seoData.js";
 import { FiSliders } from "react-icons/fi";
 import Header from "../components/Header.jsx";
 import Footer from "../components/Footer.jsx";
@@ -18,6 +19,7 @@ import { recordAddToCart } from "../utils/personalizationStore.js";
 import {
   clampPriceRange,
   filterProducts,
+  getCategoryRedirect,
   getCategoryOptions,
   getGenderOptions,
   getPriceBounds,
@@ -126,7 +128,7 @@ const CategoryPage = ({ slug, config: configOverride }) => {
   };
 
   const handleShare = async (product) => {
-    const url = `${window.location.origin}/product/?category=${encodeURIComponent(product.category || "Uncategorized")}&pid=${product.id}`;
+    const url = `${window.location.origin}${productPath(product)}`;
     try {
       if (navigator.share) {
         await navigator.share({ title: product.name, text: product.description || `Check out this ${product.category || ""} from Loris Kenya!`, url });
@@ -140,15 +142,23 @@ const CategoryPage = ({ slug, config: configOverride }) => {
     }
   };
 
+  // Old "/all-products?category=Men" style links now have their own page.
+  const legacyRedirect = slug === "all-products" && !configOverride
+    ? getCategoryRedirect(searchParams.get("category"))
+    : null;
+  if (legacyRedirect) return <Navigate to={legacyRedirect} replace />;
+
+  // Filters live in component state, never the URL; the canonical is always the unfiltered page.
+  const breadcrumbs = getCategoryBreadcrumbs(config);
+
   return (
     <>
-      <Helmet>
-        <title>{`Loris | ${config.title}`}</title>
-        <meta name="description" content={`Shop ${config.title} at Loris Kenya.`} />
-        <link rel="canonical" href={`https://www.loriskenya.com/${slug}`} />
-        <meta property="og:title" content={`Loris | ${config.title}`} />
-        <meta property="og:url" content={`https://www.loriskenya.com/${slug}`} />
-      </Helmet>
+      <Seo
+        title={config.seoTitle || `${config.title} | Loris Kenya`}
+        description={config.seoDescription || [config.title, config.subtitle].filter(Boolean).join(": ") + " at Loris Kenya."}
+        path={`/${slug}`}
+        jsonLd={[breadcrumbJsonLd(breadcrumbs)]}
+      />
       <Header />
 
       <section className="category-hero">
@@ -202,9 +212,10 @@ const CategoryPage = ({ slug, config: configOverride }) => {
         ) : (
           <>
             <div className="grid-container">
-              {visibleProducts.map((product) => (
+              {visibleProducts.map((product, index) => (
                 <ProductCard
                   key={product.id}
+                  priority={index === 0}
                   product={product}
                   formatPrice={formatPrice}
                   onAddToCart={handleAddToCart}

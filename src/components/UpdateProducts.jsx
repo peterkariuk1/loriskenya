@@ -376,6 +376,11 @@ function UpdateProducts({ onAddProduct }) {
                   <td className="update-product-name">
                     <div>{product.name}</div>
                     <span className="update-product-id">{product.id}</span>
+                    {!String(product.description || "").trim() && (
+                      <span className="no-description-badge" title="Add a description: it is shown on the product page and used for search engines">
+                        no description
+                      </span>
+                    )}
                   </td>
                   <td>{product.category || 'Uncategorized'}</td>
                   <td>{`KSh ${parseFloat(product.price).toLocaleString()}`}</td>

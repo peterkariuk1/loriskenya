@@ -9,17 +9,51 @@ const normalizeGender = (value) => {
   return GENDER_ALIASES[gender] || gender;
 };
 
+// `seoTitle` / `seoDescription` drive the <title> and meta description (keyword first).
+// `legacySlugs` are old paths that redirect to the current slug.
 export const STOREFRONT_CATEGORIES = [
-  { slug: "women", label: "Women", title: "Women Loris Perfumes", genders: ["women"] },
-  { slug: "men", label: "Men", title: "Men Loris Perfumes", genders: ["men"] },
+  {
+    slug: "women-perfumes",
+    legacySlugs: ["women"],
+    label: "Women",
+    title: "Women Loris Perfumes",
+    genders: ["women"],
+    seoTitle: "Women Perfumes in Kenya | Buy Online | Loris",
+    seoDescription: "Shop women perfumes in Kenya at Loris. Browse floral, sweet and fresh scents for her with clear KES prices, M-PESA payment and fast delivery in Nairobi.",
+  },
+  {
+    slug: "men-perfumes",
+    legacySlugs: ["men"],
+    label: "Men",
+    title: "Men Loris Perfumes",
+    genders: ["men"],
+    seoTitle: "Men Perfumes in Kenya | Buy Online | Loris",
+    seoDescription: "Shop men perfumes in Kenya at Loris. Browse fresh, woody and bold scents for him with clear KES prices, M-PESA payment and fast delivery in Nairobi and beyond.",
+  },
   {
     slug: "house-fragrances",
     label: "House Fragrances",
     title: "House Fragrances",
     categories: ["auto perfume", "diffusers", "room spray", "candles"],
+    seoTitle: "Room Diffusers & House Fragrances in Kenya | Loris",
+    seoDescription: "Shop room diffusers in Kenya at Loris: reed diffusers, room sprays and car perfumes for your home and car, with KES prices and fast delivery in Nairobi.",
   },
-  { slug: "colognes", label: "Colognes", title: "Colognes", categories: ["cologne"] },
-  { slug: "body-care", label: "Body Care", title: "Body Care", categories: ["body care", "lotion", "mist"] },
+  {
+    slug: "colognes",
+    label: "Colognes",
+    title: "Colognes",
+    categories: ["cologne"],
+    seoTitle: "Colognes in Kenya | Buy Online | Loris",
+    seoDescription: "Shop colognes in Kenya at Loris. Light, fresh colognes for everyday wear with clear KES prices, M-PESA payment and fast delivery in Nairobi and beyond.",
+  },
+  {
+    slug: "body-care",
+    label: "Body Care",
+    title: "Body Care",
+    categories: ["body care", "lotion", "mist"],
+    seoTitle: "Body Care in Kenya | Buy Online | Loris",
+    seoDescription: "Shop body care in Kenya at Loris: scented body lotions and body mists to layer with your perfume, with clear KES prices and fast delivery in Nairobi and beyond.",
+  },
 ];
 
 // The "View all products" page. It mixes genders, so it also gets a "For" filter.
@@ -29,7 +63,28 @@ export const ALL_PRODUCTS_CATEGORY = {
   title: "All Loris Perfumes",
   all: true,
   genderFilter: true,
+  seoTitle: "All Perfumes & Fragrances in Kenya | Buy Online | Loris",
+  seoDescription: "Shop all Loris perfumes and fragrances in Kenya: women and men perfumes, room diffusers, colognes and body care with KES prices and fast delivery in Nairobi.",
 };
+
+// Where an old `/all-products?category=<value>` link should now go, or null to stay.
+// Gender values become their category page; product categories carry the filter along.
+export const getCategoryRedirect = (value) => {
+  const key = normalizeValue(value);
+  if (!key) return null;
+  const byGender = STOREFRONT_CATEGORIES.find((item) => item.genders?.includes(normalizeGender(key)));
+  if (byGender) return `/${byGender.slug}`;
+  const byCategory = STOREFRONT_CATEGORIES.find((item) => item.categories?.some((cat) => normalizeValue(cat) === key));
+  return byCategory ? `/${byCategory.slug}?category=${encodeURIComponent(value)}` : null;
+};
+
+// The storefront page a product belongs to (breadcrumbs, related products).
+// Product-type pages win over gender pages, so a women's body mist sits under Body Care.
+export const getProductStorefrontCategory = (product) => (
+  STOREFRONT_CATEGORIES.find((item) => item.categories && productMatchesCategory(product, item))
+  || STOREFRONT_CATEGORIES.find((item) => item.genders && productMatchesCategory(product, item))
+  || ALL_PRODUCTS_CATEGORY
+);
 
 export const getStorefrontCategory = (slug) => (
   [...STOREFRONT_CATEGORIES, ALL_PRODUCTS_CATEGORY].find((item) => item.slug === slug) || null

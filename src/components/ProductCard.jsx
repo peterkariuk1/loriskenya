@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { motion as Motion, useReducedMotion } from "motion/react";
 import categoryIcon from "../assets/category-icon.png";
 import shareIcon from "../assets/share-icon.png";
@@ -11,6 +11,7 @@ import OfferPrice from "./OfferPrice.jsx";
 import { useStorefrontOffers } from "../data/offerStore.js";
 import { getDisplayPrice } from "../offers/pricing.js";
 import { describeOffer } from "../offers/offerModel.js";
+import { getProductAlt, productPath } from "../seo/seoData.js";
 
 const capitalizeWords = (value) => {
   if (!value) return "";
@@ -38,7 +39,8 @@ const getProductImage = (product) => {
   return "https://placehold.co/300x300?text=No+Image";
 };
 
-const ProductCard = ({ product, formatPrice, onAddToCart, onShare }) => {
+// `priority` marks the first visible card: its image loads eagerly with high priority.
+const ProductCard = ({ product, formatPrice, onAddToCart, onShare, priority = false }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const prefersReducedMotion = useReducedMotion();
@@ -47,14 +49,22 @@ const ProductCard = ({ product, formatPrice, onAddToCart, onShare }) => {
   const maxQuantity = getStockQuantity(product);
   const offers = useStorefrontOffers();
   const display = getDisplayPrice(product, offers);
-  const productUrl = `/product/?category=${encodeURIComponent(
-    product.category || "Uncategorized"
-  )}&pid=${product.id}`;
+  const productUrl = productPath(product);
 
   const openDetails = () => {
     recordClick(product);
     saveStorefrontEntry(location.key);
-    navigate(productUrl, { state: { fromStorefront: true } });
+    navigate(productUrl, { state: { fromStorefront: true, category: product.category || "Uncategorized" } });
+  };
+
+  // The name is a real link for crawlers and "open in new tab"; a plain click is
+  // left to the card so it behaves exactly as before.
+  const handleNameLinkClick = (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+      event.stopPropagation();
+      return;
+    }
+    event.preventDefault();
   };
 
   const handleCardKeyDown = (event) => {
@@ -96,9 +106,13 @@ const ProductCard = ({ product, formatPrice, onAddToCart, onShare }) => {
         )}
         <Motion.img
           src={getProductImage(product)}
-          alt={product.name || "Product Image"}
+          alt={getProductAlt(product)}
           className="grid-image"
-          loading="lazy"
+          width="300"
+          height="300"
+          loading={priority ? "eager" : "lazy"}
+          fetchPriority={priority ? "high" : undefined}
+          decoding="async"
           initial={
             prefersReducedMotion ? false : { opacity: 0, y: 8 }
           }
@@ -130,7 +144,11 @@ const ProductCard = ({ product, formatPrice, onAddToCart, onShare }) => {
             <span className="product-discount-badge">{product.discount}% off</span>
           )}
         </div>
-        <h3 className="grid-name" title={product.name || ""}>{capitalizeWords(product.name)}</h3>
+        <h3 className="grid-name" title={product.name || ""}>
+          <Link to={productUrl} className="product-card-link" tabIndex={-1} onClick={handleNameLinkClick}>
+            {capitalizeWords(product.name)}
+          </Link>
+        </h3>
         <p className="category-name">
           <img src={categoryIcon} alt="" aria-hidden="true" />
           {product.category || "Uncategorized"}

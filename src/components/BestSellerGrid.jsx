@@ -11,6 +11,7 @@ import { recordAddToCart } from "../utils/personalizationStore.js";
 import { isProductAvailable } from "../utils/inventory.js";
 import { useLocation, useNavigationType } from "react-router-dom";
 import { getStorefrontGridState, useStorefrontGridState } from "../hooks/useStorefrontScrollRestoration.js";
+import { productPath } from "../seo/seoData.js";
 
 const BestSellerGrid = () => {
   const location = useLocation();
@@ -135,7 +136,7 @@ const BestSellerGrid = () => {
   // Share product function
   const handleShare = async (product) => {
     // Construct a shareable URL with the new format
-    const productUrl = `${window.location.origin}/product/?category=${encodeURIComponent(product.category || "Uncategorized")}&pid=${product.id}`;
+    const productUrl = `${window.location.origin}${productPath(product)}`;
     
     // Product details for sharing
     const title = capitalizeWords(product.name);

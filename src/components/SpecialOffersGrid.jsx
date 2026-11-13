@@ -10,6 +10,7 @@ import { BundleOfferCard, GiftOfferCard } from "./OfferCards.jsx";
 import OfferModal from "./OfferModal.jsx";
 import "../styles/grid.css";
 import "../styles/offerCards.css";
+import { productPath } from "../seo/seoData.js";
 
 const formatPrice = (price) => `KSh ${Number(price || 0).toLocaleString()}`;
 
@@ -52,7 +53,7 @@ const SpecialOffersGrid = ({ variant = "home", emptyMessage = null }) => {
   };
 
   const handleShare = async (product) => {
-    const url = `${window.location.origin}/product/?category=${encodeURIComponent(product.category || "Uncategorized")}&pid=${product.id}`;
+    const url = `${window.location.origin}${productPath(product)}`;
     try {
       if (navigator.share) await navigator.share({ title: product.name, url });
       else {

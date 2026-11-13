@@ -11,9 +11,10 @@ import {
 import { useStorefrontOffers } from "../data/offerStore.js";
 import { computeCartTotals } from "../offers/pricing.js";
 import "../styles/whatsappOrder.css";
+import { productPath } from "../seo/seoData.js";
 
 const getProductUrl = (product) => (
-  `${window.location.origin}/product/?category=${encodeURIComponent(product.category || "Uncategorized")}&pid=${product.id}`
+  `${window.location.origin}${productPath(product)}`
 );
 
 const getSize = (product) => (

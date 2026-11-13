@@ -5,6 +5,8 @@ import Footer from "../components/Footer.jsx";
 import CategoryPage from "./CategoryPage.jsx";
 import { useOffersLoaded, useStorefrontOffers } from "../data/offerStore.js";
 import { describeOffer, isOfferActive, offerCoversProduct } from "../offers/offerModel.js";
+import Seo from "../seo/Seo.jsx";
+import { NOINDEX } from "../seo/seoData.js";
 import "../styles/category.css";
 
 // /offers/<id>: the category page layout listing the offer's products.
@@ -27,6 +29,7 @@ const OfferPage = () => {
 
   return (
     <>
+      <Seo title={loaded ? "Offer ended | Loris Kenya" : "Special offer | Loris Kenya"} robots={NOINDEX} />
       <Header />
       <section className="category-hero">
         <h1>{loaded ? "This offer has ended" : "Loading offer…"}</h1>

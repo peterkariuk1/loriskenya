@@ -13,6 +13,7 @@ import { saveStorefrontEntry } from "../hooks/useStorefrontScrollRestoration.js"
 import { isStorefrontPath, STOREFRONT_CATEGORIES } from "../utils/storefrontCategories.js";
 import { signOut } from "firebase/auth";
 import { FiLogOut, FiUser, FiSettings, FiShoppingBag } from "react-icons/fi";
+import { productPath } from "../seo/seoData.js";
 
 const placeholders = [
   "Loris Peach Reed Diffuser",
@@ -189,7 +190,7 @@ const Header = () => {
     if (suggestion.type === "product") {
       const fromStorefront = isStorefrontPath(location.pathname);
       if (fromStorefront) saveStorefrontEntry(location.key);
-      navigate(`/product/?category=${encodeURIComponent(suggestion.category || "Uncategorized")}&pid=${suggestion.id}`, { state: { fromStorefront } });
+      navigate(productPath(suggestion), { state: { fromStorefront, category: suggestion.category || "Uncategorized" } });
     } else if (suggestion.type === "category") {
       navigate(`/?category=${encodeURIComponent(suggestion.name)}`);
     }

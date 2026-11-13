@@ -9,6 +9,7 @@ import { db } from "../../firebase/firebaseConfig";
 import { collection, addDoc, getDocs, query, where, Timestamp, serverTimestamp } from "firebase/firestore";
 import axios from "axios";
 import { buildProductVector, VECTOR_VERSION } from "../utils/productVector.js";
+import { getImageFileName } from "../seo/seoData.js";
 import { invalidateProducts } from "../data/productStore.js";
 import { PRODUCT_FORM_CATEGORIES } from "../data/productCategories.js";
 import {
@@ -190,9 +191,10 @@ const UploadProducts = () => {
   };
   
   // Upload image to B2 through the backend API
-  const uploadImageToB2 = async (file) => {
+  const uploadImageToB2 = async (file, productName) => {
     const formData = new FormData();
-    formData.append('image', file);
+    // File name built from the product name (the backend decides the final stored name).
+    formData.append('image', file, getImageFileName(productName, file));
     formData.append('category', 'products');
     
     // Create axios instance with progress monitoring
@@ -224,7 +226,7 @@ const UploadProducts = () => {
     
     try {
       // 1. Upload image to Backblaze B2 via backend API
-      const uploadResult = await uploadImageToB2(formData.image);
+      const uploadResult = await uploadImageToB2(formData.image, formData.name);
       
       if (!uploadResult.success) {
         throw new Error(uploadResult.message || "Failed to upload image");

@@ -18,7 +18,6 @@ import Sales from "../components/Sales";
 import AllSales from "../components/AllSales";
 import AdminOffers from "../components/AdminOffers";
 import Dashboard from "../components/Dashboard";
-import { Helmet } from 'react-helmet'
 
 const Admin = () => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -173,16 +172,7 @@ const Admin = () => {
   // Original Admin component render - only shown to admins
   return (
     <>
-      <Helmet>
-        <title>Loris | Admin</title>
-        <meta name="description" content="Admin dashboard for Loris Kenya" />
-        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <link rel="icon" href={logoImage} />
-        <meta property="og:title" content="Loris Kenya Admin" />
-        <meta property="og:description" content="Admin dashboard for Loris Kenya" />
-        <meta property="og:image" content={logoImage} />
-        <meta property="og:url" content="https://www.loriskenya.com/admin" />
-      </Helmet>
+      {/* Head tags (noindex) are set for this route in App.jsx. */}
       <div className={`admin-container ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
         {/* Sidebar */}
         <aside className={`admin-sidebar ${mobileOpen ? 'mobile-open' : ''}`}>

@@ -31,7 +31,8 @@
   transform: translateY(-50%);
   z-index: 1;
 }
-.banner-overlay h1 {
+.banner-overlay h1,
+.banner-overlay .banner-kicker {
   color: var(--primary-color);
   font-size: clamp(10px, 1.35vw, 14px);
   line-height: 1.1;
@@ -79,7 +80,8 @@
     width: 67%;
     right: 4%;
   }
-  .banner-overlay h1 {
+  .banner-overlay h1,
+  .banner-overlay .banner-kicker {
     font-size: 10px;
   }
   .banner-overlay h3 {
@@ -98,7 +100,8 @@
     width: 74%;
     right: 3%;
   }
-  .banner-overlay h1 {
+  .banner-overlay h1,
+  .banner-overlay .banner-kicker {
     font-size: 9px;
   }
   .banner-overlay h3 {

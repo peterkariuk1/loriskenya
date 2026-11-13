@@ -30,3 +30,20 @@ test('reads discount amounts from new and legacy percentage sales', () => {
   assert.equal(getSaleDiscountAmount({ subtotal: 4000, discountPercent: 10 }), 400);
   assert.equal(getSaleDiscountAmount({ subtotal: 4000 }), 0);
 });
+
+test('receipt items: unchanged for older sales, offer details for new ones', async () => {
+  const { formatReceiptItems, getReceiptOfferLine } = await import('./receipt.js');
+  const legacy = { items: [{ name: 'Oud Touch', quantity: 2, price: 1500 }], subtotal: 3000, total: 3000 };
+  assert.equal(formatReceiptItems(legacy), 'Oud Touch x2');
+  assert.equal(getReceiptOfferLine(legacy), '');
+  const sale = {
+    offerSavings: 2400,
+    items: [
+      { name: 'Amber', quantity: 2, saved: 400, offerName: 'November Sale' },
+      { name: 'Cedar', quantity: 1, isFree: true, offerName: 'Buy 2 get 1', saved: 999 },
+      { name: 'Breeze', quantity: 1, saved: 0, offerName: null },
+    ],
+  };
+  assert.equal(formatReceiptItems(sale), 'Amber x2 (November Sale, saved KSh 400), Cedar x1 FREE (Buy 2 get 1), Breeze x1');
+  assert.equal(getReceiptOfferLine(sale), '\nOffer savings: KSh 2,400');
+});

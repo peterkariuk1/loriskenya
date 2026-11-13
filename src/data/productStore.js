@@ -1,9 +1,14 @@
 import { collection, getDocs, limit, orderBy, query } from "firebase/firestore";
 import { db } from "../../firebase/firebaseConfig.js";
 import { createProductStore } from "./productStoreCore.js";
+import { loadOffers } from "./offerStore.js";
 
+// Offers load in the same round trip so prices are ready when products are.
 const store = createProductStore(async () => {
-  const snapshot = await getDocs(query(collection(db, "products"), orderBy("createdAt", "desc"), limit(1000)));
+  const [snapshot] = await Promise.all([
+    getDocs(query(collection(db, "products"), orderBy("createdAt", "desc"), limit(1000))),
+    loadOffers(),
+  ]);
   return snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
 });
 

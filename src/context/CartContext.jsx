@@ -6,6 +6,10 @@ import { getStockQuantity, isProductAvailable } from "../utils/inventory";
 // Create the context
 const CartContext = createContext();
 
+// Paid lines are keyed by product id; free items picked for an offer have their own key.
+export const getCartKey = (item) => item.cartKey || item.id;
+const freeKey = (productId, offerId) => `${productId}::free::${offerId}`;
+
 // Custom hook for easier access to the context
 export const useCart = () => useContext(CartContext);
 
@@ -54,7 +58,7 @@ export const CartProvider = ({ children }) => {
 
     setCart(prevCart => {
       // Check if item already exists in cart
-      const existingItemIndex = prevCart.findIndex(item => item.id === product.id);
+      const existingItemIndex = prevCart.findIndex(item => item.id === product.id && !item.freeFor);
       
       if (existingItemIndex >= 0) {
         // Item exists, update quantity
@@ -78,20 +82,35 @@ export const CartProvider = ({ children }) => {
     return true;
   };
   
-  // Remove item from cart
-  const removeFromCart = (productId) => {
-    setCart(prevCart => prevCart.filter(item => item.id !== productId));
+  // Free item the customer picked for an "any product in offer" deal (priced at 0 by offers/pricing.js).
+  const addFreeItem = (product, offerId, quantity = 1) => {
+    if (!isProductAvailable(product) || quantity < 1) return false;
+    const cartKey = freeKey(product.id, offerId);
+    setCart(prevCart => {
+      const existing = prevCart.find(item => item.cartKey === cartKey);
+      if (existing) {
+        return prevCart.map(item => item.cartKey === cartKey ? { ...item, quantity: item.quantity + quantity } : item);
+      }
+      return [...prevCart, { ...product, cartKey, freeFor: offerId, quantity }];
+    });
+    window.dispatchEvent(new CustomEvent("cart:item-added"));
+    return true;
+  };
+
+  // Remove item from cart (by product id for paid lines, or a free item's cart key)
+  const removeFromCart = (key) => {
+    setCart(prevCart => prevCart.filter(item => getCartKey(item) !== key));
   };
   
   // Update item quantity
-  const updateQuantity = (productId, newQuantity) => {
+  const updateQuantity = (key, newQuantity) => {
     if (newQuantity < 1) {
-      removeFromCart(productId);
+      removeFromCart(key);
       return;
     }
     
     setCart(prevCart => prevCart.map(item => {
-      if (item.id !== productId) return item;
+      if (getCartKey(item) !== key) return item;
       return {
         ...item,
         quantity: Math.min(newQuantity, getStockQuantity(item)),
@@ -121,6 +140,7 @@ export const CartProvider = ({ children }) => {
       cart, 
       cartItemCount, 
       addToCart, 
+      addFreeItem,
       removeFromCart, 
       updateQuantity, 
       clearCart,

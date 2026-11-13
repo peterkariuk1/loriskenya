@@ -36,12 +36,14 @@ export const getStorefrontCategory = (slug) => (
 );
 
 export const isStorefrontPath = (pathname) => (
-  pathname === "/" || pathname === "/all-products" || STOREFRONT_CATEGORIES.some(({ slug }) => pathname === `/${slug}`)
+  pathname === "/" || pathname === "/all-products" || pathname === "/offers" || pathname.startsWith("/offers/")
+  || STOREFRONT_CATEGORIES.some(({ slug }) => pathname === `/${slug}`)
 );
 
 export const productMatchesCategory = (product, config) => {
   if (!product || !config) return false;
   if (config.all) return true;
+  if (config.match) return config.match(product);
   if (config.genders) return config.genders.includes(normalizeGender(product.gender));
   const category = normalizeValue(product.category);
   return config.categories.some((item) => normalizeValue(item) === category);

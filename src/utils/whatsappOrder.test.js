@@ -32,3 +32,13 @@ test("adds size and product link for a single product", () => {
 test("builds a wa.me link to the business number", () => {
   assert.equal(getWhatsAppOrderUrl("Hi there"), "https://wa.me/254753380900?text=Hi%20there");
 });
+
+test("shows offer prices, savings and free items", () => {
+  const message = buildWhatsAppOrderMessage("LOR-2", [
+    { name: "Amber", quantity: 2, regularPrice: 2000, lineTotal: 3200, regularTotal: 4000, offerName: "November Sale" },
+    { name: "Cedar", quantity: 1, regularPrice: 999, lineTotal: 0, regularTotal: 999, offerName: "Buy 2, get 1", isFree: true },
+  ], 3200);
+  assert.match(message, /1\) Amber x2 - KSh 3200 \(was KSh 4000, November Sale\)\n/);
+  assert.match(message, /2\) Cedar x1 - FREE \(Buy 2, get 1\)\n/);
+  assert.match(message, /Subtotal: KSh 4999\nOffer savings: -KSh 1799\nTotal: KSh 3200\n/);
+});

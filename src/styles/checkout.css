@@ -597,3 +597,41 @@
   50% { opacity: 0.6; }
   100% { opacity: 1; }
 }
+
+/* Offer savings (prices come from offers/pricing.js) */
+.item-offer {
+  margin: -6px 0 8px;
+  color: #483F2E;
+  font-size: 12px;
+}
+
+.item-saving,
+.summary-saving {
+  color: #2e7d32;
+}
+
+.item-saving {
+  font-size: 12px;
+}
+
+.cart-item-free {
+  border-left: 3px solid #BA9C60;
+  background: #fbf8f1;
+}
+
+.cart-free-badge {
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #BA9C60, #8F784E);
+  color: #1A1A1A;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  vertical-align: middle;
+}
+
+.cart-items .free-picker {
+  margin-bottom: 14px;
+}

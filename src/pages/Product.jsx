@@ -10,6 +10,27 @@ import categoryIcon from "../assets/category-icon.png";
 import { getStockQuantity, isProductAvailable } from "../utils/inventory";
 import { getCachedProduct, updateCachedProduct } from "../data/productStore.js";
 import WhatsAppOrderButton from "../components/WhatsAppOrderButton.jsx";
+import OfferPrice from "../components/OfferPrice.jsx";
+import { useStorefrontOffers } from "../data/offerStore.js";
+import { computeCartTotals, getDisplayPrice } from "../offers/pricing.js";
+import { formatKes } from "../offers/offerModel.js";
+import OfferModal from "../components/OfferModal.jsx";
+import "../styles/offerCards.css";
+
+// Short offer line for the product page, priced by the shared module.
+const describeDeal = (offer, product) => {
+  const p = offer.params;
+  if (offer.type === "bundle") {
+    const saved = computeCartTotals([{ product, quantity: Number(p.quantity) }], [offer]).totalSaved;
+    return saved > 0
+      ? `Buy ${p.quantity} for ${formatKes(p.bundlePrice)}, save ${formatKes(saved)}`
+      : `Mix any ${p.quantity} eligible scents for ${formatKes(p.bundlePrice)}`;
+  }
+  const saved = computeCartTotals([{ product, quantity: Number(p.buyQty) }], [offer]).totalSaved;
+  return p.freeFrom === "any_in_offer"
+    ? `Buy ${p.buyQty}, choose ${p.freeQty} free scent${p.freeQty > 1 ? "s" : ""}`
+    : `Buy ${p.buyQty}, get ${p.freeQty} free${saved > 0 ? `, save ${formatKes(saved)}` : ""}`;
+};
 
 const Product = () => {
   // Use both route params (for backward compatibility) and search params
@@ -31,6 +52,8 @@ const Product = () => {
     message: '',
   });
   const [isDescriptionExpanded, setIsDescriptionExpanded] = useState(false);
+  const offers = useStorefrontOffers();
+  const [offerOpen, setOfferOpen] = useState(false);
 
   useLayoutEffect(() => {
     if (navigationType === "PUSH") window.scrollTo({ top: 0, left: 0, behavior: "instant" });
@@ -277,8 +300,22 @@ const Product = () => {
           </div>
 
           <div className="product-page-price">
-            {formatPrice(product.price)}
+            <OfferPrice display={getDisplayPrice(product, offers)} formatPrice={formatPrice} />
           </div>
+          {(() => {
+            const deal = getDisplayPrice(product, offers).offer;
+            if (!deal || deal.type === "price_cut" || !isProductAvailable(product)) return null;
+            return (
+              <div className="product-offer-box">
+                <span className="offer-card-label">{deal.name}</span>
+                <strong>{describeDeal(deal, product)}</strong>
+                <button type="button" className="add-to-cart-btn" onClick={() => setOfferOpen(true)}>
+                  {deal.type === "bundle" ? "Build your bundle" : deal.params.freeFrom === "any_in_offer" ? "Choose your free item" : "Claim offer"}
+                </button>
+                {offerOpen && <OfferModal offer={deal} initialProductId={product.id} onClose={() => setOfferOpen(false)} />}
+              </div>
+            );
+          })()}
           <p className={`product-stock-status ${isProductAvailable(product) ? "in-stock" : "out-of-stock"}`}>
             {isProductAvailable(product) ? "In stock" : "Out of stock"}
           </p>

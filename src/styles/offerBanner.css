@@ -1,0 +1,160 @@
+/* Homepage offer banner. Colours, alignment and effect come from the offer (admin form). */
+.offer-banner {
+  --ob-bg: #1A1A1A;
+  --ob-text: #F5EFE0;
+  --ob-accent: #BA9C60;
+
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--ob-bg);
+  color: var(--ob-text);
+  border-bottom: 1px solid color-mix(in srgb, var(--ob-accent) 45%, transparent);
+}
+
+.offer-banner-inner {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 28px;
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 14px clamp(14px, 3vw, 30px);
+}
+
+.offer-banner--center .offer-banner-inner { justify-content: center; text-align: center; }
+.offer-banner--left .offer-banner-inner { justify-content: flex-start; text-align: left; }
+.offer-banner--right .offer-banner-inner { justify-content: flex-end; text-align: right; }
+
+.offer-banner-copy {
+  display: grid;
+  gap: 2px;
+}
+
+.offer-banner-name {
+  margin: 0;
+  color: var(--ob-text);
+  font-family: var(--font-luxury);
+  font-size: clamp(18px, 2.4vw, 26px);
+  font-weight: 400;
+  line-height: 1.2;
+}
+
+.offer-banner-deal {
+  margin: 0;
+  color: var(--ob-accent);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.offer-banner-countdown {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.offer-banner-countdown span {
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  opacity: 0.75;
+}
+
+.offer-banner-countdown time {
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.offer-banner-link {
+  text-decoration: none;
+}
+
+.offer-banner-cta {
+  display: inline-block;
+  padding: 9px 18px;
+  border: 1px solid var(--ob-accent);
+  border-radius: 999px;
+  background: var(--ob-accent);
+  color: var(--ob-bg);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  transition: background 0.2s, color 0.2s;
+}
+
+.offer-banner-link:hover .offer-banner-cta,
+.offer-banner-link:focus-visible .offer-banner-cta {
+  background: transparent;
+  color: var(--ob-accent);
+}
+
+.offer-banner-link:focus-visible {
+  outline: 2px solid var(--ob-accent);
+  outline-offset: 3px;
+  border-radius: 999px;
+}
+
+/* Effects */
+.offer-banner--shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(110deg, transparent 40%, color-mix(in srgb, var(--ob-accent) 22%, transparent) 50%, transparent 60%);
+  background-size: 300% 100%;
+  animation: ob-shimmer 7s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.offer-banner--glow {
+  box-shadow: inset 0 0 40px color-mix(in srgb, var(--ob-accent) 30%, transparent);
+  animation: ob-glow 5s ease-in-out infinite alternate;
+}
+
+.offer-banner--glow .offer-banner-name {
+  text-shadow: 0 0 18px color-mix(in srgb, var(--ob-accent) 55%, transparent);
+}
+
+.offer-banner--gradient {
+  background: linear-gradient(120deg, var(--ob-bg) 0%, color-mix(in srgb, var(--ob-accent) 35%, var(--ob-bg)) 50%, var(--ob-bg) 100%);
+  background-size: 250% 100%;
+  animation: ob-gradient 12s ease-in-out infinite alternate;
+}
+
+@keyframes ob-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: 0% 0; }
+}
+
+@keyframes ob-glow {
+  from { box-shadow: inset 0 0 24px color-mix(in srgb, var(--ob-accent) 18%, transparent); }
+  to { box-shadow: inset 0 0 48px color-mix(in srgb, var(--ob-accent) 38%, transparent); }
+}
+
+@keyframes ob-gradient {
+  from { background-position: 0% 0; }
+  to { background-position: 100% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .offer-banner,
+  .offer-banner::after {
+    animation: none !important;
+  }
+}
+
+@media (max-width: 600px) {
+  .offer-banner-inner {
+    gap: 8px 16px;
+    padding: 12px 14px;
+  }
+
+  .offer-banner-countdown time {
+    font-size: 15px;
+  }
+}

@@ -1,14 +1,21 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import "../styles/checkout.css";
 import logoImage from "../assets/lorislogo.png";
 import { Link, useNavigate } from "react-router-dom";
-import { useCart } from "../context/CartContext";
+import { getCartKey, useCart } from "../context/CartContext";
 import { db, auth } from "../../firebase/firebaseConfig";
 import { setDoc, doc, getDoc } from "firebase/firestore";
 import { getStockQuantity, isProductAvailable } from "../utils/inventory";
 import { normalizeKenyanPhone } from "../utils/phone";
 import { buildWhatsAppOrderMessage, getWhatsAppOrderUrl } from "../utils/whatsappOrder.js";
 import emailjs from "@emailjs/browser";
+import { useOffersLoaded, useStorefrontOffers } from "../data/offerStore.js";
+import { getCachedProducts, getProducts } from "../data/productStore.js";
+import { getEligibleProducts } from "../offers/offerModel.js";
+import FreeItemPicker from "../components/FreeItemPicker.jsx";
+import "../styles/offerCards.css";
+import { computeCartTotals } from "../offers/pricing.js";
+import OfferPrice from "../components/OfferPrice.jsx";
 
 const Checkout = () => {
   const navigate = useNavigate();
@@ -25,21 +32,69 @@ const Checkout = () => {
     updateQuantity,
     removeFromCart: removeItem,
     clearCart,
+    addFreeItem,
   } = useCart();
 
   const EMAILJS_SERVICE_ID = "service_dcl2ixr";
   const EMAILJS_TEMPLATE_ID = "template_n8yvs08";
   const EMAILJS_USER_ID = "v5NvpmkGpBwe7W6nZ";
 
-  // Calculate the total without separate tax and shipping
-  const total = cartItems.reduce(
-    (total, item) =>
-      total +
-      (item.price
-        ? item.price * item.quantity
-        : item.selling_price * item.quantity),
-    0
+  // Prices, offers and savings come from the shared pricing module.
+  const offers = useStorefrontOffers();
+  const pricing = useMemo(
+    () => computeCartTotals(cartItems.map((item) => ({
+      key: getCartKey(item),
+      product: item,
+      quantity: item.quantity,
+      freeFor: item.freeFor,
+    })), offers),
+    [cartItems, offers]
   );
+  const total = pricing.total;
+  const offersLoaded = useOffersLoaded();
+
+  // Free picks that no longer apply (bought item removed, offer ended) leave the cart.
+  useEffect(() => {
+    if (!offersLoaded) return;
+    pricing.rejectedFreeChoices.forEach((reject) => {
+      const item = cartItems.find((cartItem) => getCartKey(cartItem) === reject.key);
+      if (!item) return;
+      if (reject.reason === "not_entitled") updateQuantity(reject.key, item.quantity - reject.quantity);
+      else removeItem(reject.key);
+    });
+  }, [offersLoaded, pricing, cartItems, updateQuantity, removeItem]);
+
+  // Products to choose earned free items from (shared product cache).
+  const [catalog, setCatalog] = useState(getCachedProducts);
+  const needsCatalog = pricing.pendingFreeChoices.length > 0 && catalog.length === 0;
+  useEffect(() => {
+    if (!needsCatalog) return undefined;
+    let active = true;
+    getProducts()
+      .then((products) => { if (active) setCatalog(products); })
+      .catch((error) => console.error("Error loading free item choices:", error));
+    return () => { active = false; };
+  }, [needsCatalog]);
+
+  const unitsInCart = (productId) => pricing.lines
+    .filter((line) => line.productId === productId)
+    .reduce((sum, line) => sum + line.quantity, 0);
+
+  // Every unit handed over (paid and free) must be in stock. Returns the first short item's name.
+  const findStockProblem = async () => {
+    const units = new Map();
+    pricing.lines.forEach((line) => {
+      const entry = units.get(line.productId) || { name: line.name, quantity: 0 };
+      entry.quantity += line.quantity;
+      units.set(line.productId, entry);
+    });
+    const entries = [...units];
+    const snapshots = await Promise.all(entries.map(([id]) => getDoc(doc(db, "products", id))));
+    const index = snapshots.findIndex((snapshot, i) => (
+      !snapshot.exists() || !isProductAvailable(snapshot.data()) || getStockQuantity(snapshot.data()) < entries[i][1].quantity
+    ));
+    return index >= 0 ? entries[index][1].name : null;
+  };
 
   const handleInputChange = (e) => {
     const { name, value } = e.target;
@@ -93,12 +148,11 @@ const Checkout = () => {
   const handleNormalOrder = async (orderId) => {
     try {
       setIsProcessing(true);
-      const stockChecks = await Promise.all(cartItems.map((item) => getDoc(doc(db, "products", item.id))));
-      const unavailable = stockChecks.find((snapshot, index) => (
-        !snapshot.exists() || !isProductAvailable(snapshot.data()) || getStockQuantity(snapshot.data()) < cartItems[index].quantity
-      ));
-      if (unavailable) {
-        throw new Error("Sorry, that's more than we currently have available.");
+      const shortItem = await findStockProblem();
+      if (shortItem) {
+        alert(`Sorry, we don't have enough ${shortItem} for this order (free items included).`);
+        setIsProcessing(false);
+        return;
       }
 
       const user = auth.currentUser;
@@ -109,15 +163,22 @@ const Checkout = () => {
         id: orderId,
         userId: user ? user.uid : "guest",
         userEmail: user ? user.email : formData.email,
-        items: cartItems.map((item) => ({
-          id: item.id,
-          name: item.name,
-          price: item.price || item.selling_price,
-          quantity: item.quantity,
-          category: item.category || "Uncategorized",
-          image: item.image || "",
+        items: pricing.lines.map((line) => ({
+          id: line.productId,
+          name: line.name,
+          price: line.appliedPrice,
+          quantity: line.quantity,
+          category: line.product.category || "Uncategorized",
+          image: line.product.image || "",
+          regularPrice: line.regularPrice,
+          lineTotal: line.lineTotal,
+          offerId: line.offerId,
+          offerName: line.offerName,
+          offerType: line.offerType,
+          isFree: line.isFree,
         })),
         total,
+        totalSaved: pricing.totalSaved,
         status: "pending",
         orderMethod: "website",
         shippingAddress: {
@@ -154,15 +215,12 @@ const Checkout = () => {
   };
 
   const handleWhatsAppOrder = async (orderId) => {
-    const stockChecks = await Promise.all(cartItems.map((item) => getDoc(doc(db, "products", item.id))));
-    const unavailable = stockChecks.find((snapshot, index) => (
-      !snapshot.exists() || !isProductAvailable(snapshot.data()) || getStockQuantity(snapshot.data()) < cartItems[index].quantity
-    ));
-    if (unavailable) {
-      alert("Sorry, that's more than we currently have available.");
+    const shortItem = await findStockProblem();
+    if (shortItem) {
+      alert(`Sorry, we don't have enough ${shortItem} for this order (free items included).`);
       return;
     }
-    const message = buildWhatsAppOrderMessage(orderId, cartItems, total);
+    const message = buildWhatsAppOrderMessage(orderId, pricing.lines, total);
     const whatsappURL = getWhatsAppOrderUrl(message);
 
     const OpenWhatsApp = async () => {
@@ -233,15 +291,32 @@ const Checkout = () => {
             </div>
           ) : (
             <div className="cart-items">
-              {cartItems.map((item) => (
-                <div className="cart-item" key={item.id}>
+              {pricing.pendingFreeChoices.map((choice) => (
+                <FreeItemPicker
+                  key={choice.offerId}
+                  label={`You've earned ${choice.count} free scent${choice.count > 1 ? "s" : ""} with ${choice.offerName}. Pick ${choice.count > 1 ? "them" : "it"}:`}
+                  products={getEligibleProducts(choice.offer, catalog, { inStockOnly: true })}
+                  picks={new Map()}
+                  max={choice.count}
+                  limitFor={(product) => getStockQuantity(product) - unitsInCart(product.id)}
+                  onChange={(next) => next.forEach((count, id) => {
+                    const product = catalog.find((item) => item.id === id);
+                    if (product) addFreeItem(product, choice.offerId, count);
+                  })}
+                />
+              ))}
+              {pricing.lines.map((line) => {
+                const item = cartItems.find((cartItem) => getCartKey(cartItem) === line.key);
+                const includedFree = Boolean(line.freeForKey);
+                return (
+                <div className={`cart-item ${line.isFree ? "cart-item-free" : ""}`} key={line.key}>
                   <div className="cart-item-image">
                     <img
                       src={
-                        item.image ||
+                        line.product.image ||
                         "https://placehold.co/300x300?text=No+Image"
                       }
-                      alt={item.name}
+                      alt={line.name}
                       loading="lazy"
                       onError={(e) => {
                         e.target.onerror = null;
@@ -251,48 +326,65 @@ const Checkout = () => {
                     />
                   </div>
                   <div className="cart-item-details">
-                    <h3>{item.name}</h3>
+                    <h3>
+                      {line.name}
+                      {line.isFree && <span className="cart-free-badge">Free</span>}
+                    </h3>
                     <p className="item-category">
-                      {item.category || "Uncategorized"}
+                      {line.product.category || "Uncategorized"}
                     </p>
                     <p className="item-price">
-                      KSh {(item.price || item.selling_price).toLocaleString()}
+                      <OfferPrice
+                        display={{ price: line.appliedPrice, regularPrice: line.regularPrice }}
+                        formatPrice={(value) => `KSh ${value.toLocaleString()}`}
+                      />
                     </p>
-                    <div className="quantity-controls">
-                      <button
-                        onClick={() =>
-                          updateQuantity(item.id, item.quantity - 1)
-                        }
-                        disabled={item.quantity <= 1}
-                      >
-                        -
-                      </button>
-                      <span>{item.quantity}</span>
-                      <button
-                        onClick={() =>
-                          updateQuantity(item.id, item.quantity + 1)
-                        }
-                      >
-                        +
-                      </button>
-                    </div>
+                    {line.offerName && (line.saved > 0 || line.isFree) && (
+                      <p className="item-offer">
+                        {includedFree ? `Included free with your ${line.name} · ${line.offerName}` : line.offerName}
+                      </p>
+                    )}
+                    {!line.isFree && item && (
+                      <div className="quantity-controls">
+                        <button
+                          onClick={() =>
+                            updateQuantity(line.key, item.quantity - 1)
+                          }
+                          disabled={item.quantity <= 1}
+                        >
+                          -
+                        </button>
+                        <span>{item.quantity}</span>
+                        <button
+                          onClick={() =>
+                            updateQuantity(line.key, item.quantity + 1)
+                          }
+                        >
+                          +
+                        </button>
+                      </div>
+                    )}
+                    {line.isFree && <p className="item-offer">Qty {line.quantity}</p>}
                   </div>
                   <div className="cart-item-subtotal">
                     <p>
-                      KSh{" "}
-                      {(
-                        (item.price || item.selling_price) * item.quantity
-                      ).toLocaleString()}
+                      {line.isFree ? "KSh 0" : `KSh ${line.lineTotal.toLocaleString()}`}
                     </p>
-                    <button
-                      className="remove-item"
-                      onClick={() => removeItem(item.id)}
-                    >
-                      Remove
-                    </button>
+                    {line.saved > 0 && (
+                      <small className="item-saving">You save KSh {line.saved.toLocaleString()}</small>
+                    )}
+                    {!includedFree && (
+                      <button
+                        className="remove-item"
+                        onClick={() => removeItem(line.key)}
+                      >
+                        Remove
+                      </button>
+                    )}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -300,7 +392,18 @@ const Checkout = () => {
         <div className="checkout-section">
           <div className="order-summary">
             <h2>Order Summary</h2>
-            {/* Remove tax and shipping rows, keep only the total */}
+            {pricing.totalSaved > 0 && (
+              <>
+                <div className="summary-row">
+                  <span>Subtotal</span>
+                  <span>KSh {pricing.regularTotal.toLocaleString()}</span>
+                </div>
+                <div className="summary-row summary-saving">
+                  <span>Offer savings</span>
+                  <span>-KSh {pricing.totalSaved.toLocaleString()}</span>
+                </div>
+              </>
+            )}
             <div className="summary-row total">
               <span>Total</span>
               <span>KSh {total.toLocaleString()}</span>

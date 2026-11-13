@@ -564,3 +564,18 @@
     transition: none;
   }
 }
+
+/* Offer pages: the deal under the title */
+.category-hero {
+  flex-direction: column;
+  gap: 8px;
+}
+
+.category-hero-sub {
+  margin: 0;
+  color: var(--mg-gold);
+  font-size: clamp(13px, 1.6vw, 16px);
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}

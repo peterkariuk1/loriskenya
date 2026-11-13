@@ -85,3 +85,23 @@ test("preview and description", () => {
   assert.equal(describeOffer(buildOfferDoc(bogo)), "Buy 3, get 1 free");
   assert.equal(previewOffer(bogo, products[0]).saving, 2000);
 });
+
+test("banner shows one offer: switched on, active, ending soonest, ties newest", async () => {
+  const { pickBannerOffer, normalizeBannerStyle } = await import("./offerModel.js");
+  const offer = (id, endAt, extra = {}) => ({ ...base, id, endAt: new Date(endAt), showInBanner: true, ...extra });
+  const offers = [
+    offer("late", "2026-11-30"),
+    offer("soon-old", "2026-11-15", { createdAt: new Date("2026-10-01") }),
+    offer("soon-new", "2026-11-15", { createdAt: new Date("2026-11-01") }),
+    offer("off", "2026-11-13", { showInBanner: false }),
+    offer("paused", "2026-11-13", { paused: true }),
+  ];
+  assert.equal(pickBannerOffer(offers, now).id, "soon-new");
+  assert.equal(pickBannerOffer([offers[3], offers[4]], now), null);
+  // The most recently selected offer wins over one ending sooner.
+  const selected = offer("selected", "2026-11-30", { bannerSelectedAt: new Date("2026-11-12T09:00:00Z") });
+  assert.equal(pickBannerOffer([...offers, selected], now).id, "selected");
+  assert.equal(pickBannerOffer([...offers, { ...selected, paused: true }], now).id, "soon-new");
+  assert.deepEqual(normalizeBannerStyle({ background: "red", align: "right" }).background, "#1A1A1A");
+  assert.equal(normalizeBannerStyle({ align: "right" }).align, "right");
+});

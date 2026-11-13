@@ -59,3 +59,13 @@
 .receipt-action { color: var(--color-text-primary); }
 @media (max-width: 850px) { .sales-layout { grid-template-columns: 1fr; } .sales-cart { position: static; } }
 @media (max-width: 520px) { .sales-page { padding: 0 4px; } .sales-header { align-items: flex-start; flex-direction: column; } .sales-products, .sales-cart { padding: 14px; } .sales-product-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sale-line { align-items: flex-start; flex-direction: column; } .sale-line-controls { align-self: flex-end; } .sale-success { align-items: flex-start; flex-wrap: wrap; } .sale-success button:first-of-type { margin-left: 0; } }
+
+/* Offers on POS lines (shared pricing module) */
+.sale-line-free { background: #fbf8f1; }
+.sale-line s { color: #c62828; }
+.sale-free-tag { margin-left: 8px; padding: 1px 7px; border-radius: 999px; background: linear-gradient(135deg, #BA9C60, #8F784E); color: #1A1A1A; font-size: .7rem; font-style: normal; font-weight: 800; letter-spacing: .08em; }
+.sale-line .sale-offer-note { color: #483F2E; font-size: .78rem; }
+.sales-cart .free-picker { margin: 12px 0; }
+.sale-offer-summary { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding-top: 14px; font-size: .9rem; }
+.sale-offer-summary > strong { color: #166534; }
+.sale-offer-row { display: contents; color: #6b7280; }

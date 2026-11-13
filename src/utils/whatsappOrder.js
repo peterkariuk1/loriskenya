@@ -11,13 +11,23 @@ export const buildWhatsAppOrderMessage = (orderId, items, total, productUrl = ""
   message += `*Order Details*\n`;
   message += `------------------\n\n`;
 
+  // Items priced by offers/pricing.js carry lineTotal, regularTotal, offerName and isFree.
+  let regularTotal = 0;
   items.forEach((item, index) => {
-    message += `${index + 1}) ${formatItemName(item)} x${item.quantity} - KSh ${
-      (item.price || item.selling_price) * item.quantity
-    }\n`;
+    const lineTotal = item.lineTotal ?? (item.price || item.selling_price) * item.quantity;
+    const itemRegular = item.regularTotal ?? lineTotal;
+    regularTotal += itemRegular;
+    let amount = `KSh ${lineTotal}`;
+    if (item.isFree) amount = `FREE${item.offerName ? ` (${item.offerName})` : ""}`;
+    else if (itemRegular > lineTotal) amount += ` (was KSh ${itemRegular}${item.offerName ? `, ${item.offerName}` : ""})`;
+    message += `${index + 1}) ${formatItemName(item)} x${item.quantity} - ${amount}\n`;
   });
 
   message += `\n*Order Summary*\n`;
+  if (regularTotal > total) {
+    message += `Subtotal: KSh ${regularTotal}\n`;
+    message += `Offer savings: -KSh ${regularTotal - total}\n`;
+  }
   message += `Total: KSh ${total}\n\n`;
 
   if (productUrl) message += `Product link: ${productUrl}\n`;

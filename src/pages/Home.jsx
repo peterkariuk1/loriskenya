@@ -2,6 +2,8 @@ import { Link, useLocation, useNavigationType } from "react-router-dom";
 import Header from "../components/Header.jsx";
 import Banner from "../components/Banner.jsx";
 import Categories from "../components/Categories.jsx";
+import OfferBanner from "../components/OfferBanner.jsx";
+import SpecialOffersGrid from "../components/SpecialOffersGrid.jsx";
 import MensGrid from "../components/MensGrid.jsx";
 import BestSellerGrid from "../components/BestSellerGrid.jsx";
 import LadiesGrid from "../components/LadiesGrid.jsx";
@@ -28,8 +30,10 @@ const Home = () => {
       </Helmet>
       <div className="home-page">
         <Header />
+        <OfferBanner />
         <Banner />
         <Categories />
+        <SpecialOffersGrid />
         {getSectionOrder().map((section) => {
           if (section === "bestSellers") return <BestSellerGrid key={section} />;
           if (section === "ladies") return <LadiesGrid key={section} />;

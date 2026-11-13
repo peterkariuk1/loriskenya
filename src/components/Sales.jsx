@@ -2,13 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   collection,
   doc,
-  addDoc,
-  getDoc,
   getDocs,
   limit,
   orderBy,
   query,
-  updateDoc,
+  runTransaction,
   serverTimestamp,
   setDoc,
 } from "firebase/firestore";
@@ -33,7 +31,12 @@ import { db, auth } from "../../firebase/firebaseConfig";
 import { getStockQuantity } from "../utils/inventory";
 import { invalidateProducts } from "../data/productStore.js";
 import { isValidLocalKenyanPhone, normalizeKenyanPhone, toWhatsAppPhone } from "../utils/phone";
-import { getReceiptGreeting, getSaleDiscountAmount, parseCashDiscount } from "../utils/receipt.js";
+import { formatReceiptItems, getReceiptGreeting, getReceiptOfferLine, getSaleDiscountAmount } from "../utils/receipt.js";
+import { invalidateOffers, loadOffers, useOffersLoaded, useStorefrontOffers } from "../data/offerStore.js";
+import { getEligibleProducts } from "../offers/offerModel.js";
+import { buildSaleItems, getPosTotals, posFreeKey, priceSale, summarizeOffers, unitsByProduct } from "../offers/posSale.js";
+import FreeItemPicker from "./FreeItemPicker.jsx";
+import "../styles/offerCards.css";
 import { REVIEW_URL } from "../utils/reviewConfig.js";
 import { shouldIncludeReviewLink } from "../utils/reviewLink.js";
 import "../styles/sales.css";
@@ -49,9 +52,9 @@ const getStock = getStockQuantity;
 const formatPrice = (value) => `KSh ${Number(value || 0).toLocaleString()}`;
 
 const createReceiptMessage = (sale, includeReviewLink = false) => {
-  const items = sale.items.map((item) => `${item.name} x${item.quantity}`).join(", ");
+  const items = formatReceiptItems(sale);
   const discount = getSaleDiscountAmount(sale);
-  const discountLine = discount > 0 ? `\nDiscount: ${formatPrice(discount)}` : "";
+  const discountLine = `${getReceiptOfferLine(sale)}${discount > 0 ? `\nDiscount: ${formatPrice(discount)}` : ""}`;
   const reviewLine = includeReviewLink
     ? `\n\nEnjoyed shopping with us? Rate us here: ${REVIEW_URL}`
     : "";
@@ -74,6 +77,14 @@ function Sales() {
   const [message, setMessage] = useState(null);
   const [lastSale, setLastSale] = useState(null);
   const salesPageRef = useRef(null);
+
+  // Offers: loaded fresh when the POS opens (shared offer cache), re-checked on Complete Sale.
+  const offers = useStorefrontOffers();
+  const offersLoaded = useOffersLoaded();
+  useEffect(() => {
+    invalidateOffers();
+    loadOffers();
+  }, []);
 
   const loadData = async () => {
     const [productSnapshot, customerSnapshot] = await Promise.all([
@@ -120,9 +131,24 @@ function Sales() {
       .slice(0, 5);
   }, [customers, phone]);
 
-  const subtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const { amount: discount, error: discountError } = parseCashDiscount(discountAmount, subtotal);
-  const total = subtotal - discount;
+  // Offers first (shared pricing module), then the cash discount on the offer-adjusted total.
+  const productsById = useMemo(() => new Map(products.map((product) => [product.id, product])), [products]);
+  const pricing = useMemo(() => priceSale(cart, productsById, offers), [cart, productsById, offers]);
+  const { subtotal, discountError, total, regularSubtotal, offerSavings } = getPosTotals(pricing, discountAmount);
+  const units = unitsByProduct(pricing);
+  const unitsOf = (productId) => units.get(productId)?.quantity || 0;
+  const stockOf = (productId) => getStock(productsById.get(productId));
+  const stockIssues = [...units.values()].filter((entry) => entry.quantity > stockOf(entry.productId));
+
+  // Free picks whose offer no longer applies (bought item removed, offer ended) leave the sale.
+  useEffect(() => {
+    if (!offersLoaded || !pricing.rejectedFreeChoices.length) return;
+    setCart((current) => current.map((item) => {
+      const reject = pricing.rejectedFreeChoices.find((entry) => entry.key === item.key);
+      if (!reject) return item;
+      return reject.reason === "not_entitled" ? { ...item, quantity: item.quantity - reject.quantity } : { ...item, quantity: 0 };
+    }).filter((item) => item.quantity > 0));
+  }, [offersLoaded, pricing]);
 
   const addProduct = (product) => {
     const stock = getStock(product);
@@ -130,23 +156,37 @@ function Sales() {
       setMessage({ type: "error", text: `${product.name} has no confirmed stock quantity.` });
       return;
     }
+    // Free units count against stock too.
+    if (unitsOf(product.id) >= stock) {
+      setMessage({ type: "error", text: `No more ${product.name} in stock (free items included).` });
+      return;
+    }
     setCart((current) => {
-      const existing = current.find((item) => item.id === product.id);
+      const existing = current.find((item) => item.key === product.id);
       if (existing) {
-        if (existing.quantity >= stock) return current;
-        return current.map((item) => item.id === product.id
+        return current.map((item) => item.key === product.id
           ? { ...item, quantity: item.quantity + 1 }
           : item);
       }
-      return [...current, { id: product.id, name: product.name, price: Number(product.price) || 0, quantity: 1, stock }];
+      return [...current, { key: product.id, id: product.id, name: product.name, price: Number(product.price) || 0, quantity: 1, stock }];
     });
   };
 
-  const changeQuantity = (id, delta) => {
+  const changeQuantity = (key, delta) => {
     setCart((current) => current.map((item) => {
-      if (item.id !== id) return item;
+      if (item.key !== key) return item;
       return { ...item, quantity: Math.min(item.stock, item.quantity + delta) };
     }).filter((item) => item.quantity > 0));
+  };
+
+  const removeLine = (key) => setCart((current) => current.filter((item) => item.key !== key));
+
+  // Cashier picks the free item for "any product in this offer" deals.
+  const addFreePick = (product, offerId, quantity) => {
+    const key = posFreeKey(product.id, offerId);
+    setCart((current) => (current.some((item) => item.key === key)
+      ? current.map((item) => (item.key === key ? { ...item, quantity: item.quantity + quantity } : item))
+      : [...current, { key, id: product.id, name: product.name, price: Number(product.price) || 0, quantity, stock: getStock(product), freeFor: offerId }]));
   };
 
   const selectCustomer = (customer) => {
@@ -192,6 +232,10 @@ function Sales() {
       setMessage({ type: "error", text: discountError });
       return;
     }
+    if (stockIssues.length) {
+      setMessage({ type: "error", text: `Not enough stock for ${stockIssues[0].name} (free items included).` });
+      return;
+    }
     if (phone && !isValidLocalKenyanPhone(phone)) {
       setMessage({ type: "error", text: "Use exactly 10 digits starting with 07 or 01. Other formats are not accepted." });
       return;
@@ -201,55 +245,68 @@ function Sales() {
     setMessage(null);
     try {
       const receiptNumber = `POS-${Date.now()}`;
-      const productSnapshots = await Promise.all(
-        cart.map((item) => getDoc(doc(db, "products", item.id)))
-      );
-      const authoritativeItems = productSnapshots.map((snapshot, index) => {
-        if (!snapshot.exists()) throw new Error("A product in this sale no longer exists.");
-        const data = snapshot.data();
-        const stock = getStock(data);
-        const quantity = cart[index].quantity;
-        if (stock < quantity) throw new Error(`${data.name} no longer has enough stock.`);
-        return {
-          id: snapshot.id,
-          name: data.name || cart[index].name,
-          category: data.category || "",
-          image: data.image || "",
-          price: Number(data.price) || 0,
-          quantity,
-          lineTotal: (Number(data.price) || 0) * quantity,
-        };
-      });
-      const authoritativeSubtotal = authoritativeItems.reduce((sum, item) => sum + item.lineTotal, 0);
-      const { amount: authoritativeDiscount, error: authoritativeDiscountError } = parseCashDiscount(discountAmount, authoritativeSubtotal);
-      if (authoritativeDiscountError) throw new Error(authoritativeDiscountError);
-      const authoritativeTotal = authoritativeSubtotal - authoritativeDiscount;
-      const saleData = {
-        receiptNumber,
-        orderMethod: "pos",
-        items: authoritativeItems,
-        subtotal: authoritativeSubtotal,
-        discount: authoritativeDiscount,
-        discountType: "amount",
-        total: authoritativeTotal,
-        paymentMethod,
-        paymentStatus: "confirmed",
-        customerId: selectedCustomer?.id || null,
-        customerName: selectedCustomer ? `${selectedCustomer.firstName || ""} ${selectedCustomer.secondName || selectedCustomer.lastName || ""}`.trim() : "Walk-in",
-        customerPhone: normalizedPhone || null,
-        whatsappReceiptRequested: whatsappReceipt,
-        cashierId: auth.currentUser?.uid || null,
-        createdAt: serverTimestamp(),
-      };
-      await Promise.all(authoritativeItems.map((item, index) => {
-        const previousStock = getStock(productSnapshots[index].data());
-        return updateDoc(doc(db, "products", item.id), {
-          stockQuantity: previousStock - item.quantity,
-          inStock: previousStock - item.quantity > 0,
+      // Re-check offers so one that was just paused, edited or ended is not applied.
+      invalidateOffers();
+      const freshOffers = await loadOffers();
+      const saleRef = doc(collection(db, "orders"));
+      const productIds = [...new Set(cart.map((item) => item.id))];
+
+      // One transaction: re-read products, re-price, check stock for every unit handed over
+      // (paid, free and bundled), reduce stock and record the sale. Nothing is written on failure.
+      const saleData = await runTransaction(db, async (transaction) => {
+        const snapshots = await Promise.all(productIds.map((id) => transaction.get(doc(db, "products", id))));
+        const freshProducts = new Map();
+        snapshots.forEach((snapshot, index) => {
+          if (!snapshot.exists()) {
+            const name = cart.find((item) => item.id === productIds[index])?.name || "A product";
+            throw new Error(`${name} no longer exists.`);
+          }
+          freshProducts.set(snapshot.id, { id: snapshot.id, ...snapshot.data() });
         });
-      }));
+
+        const finalPricing = priceSale(cart, freshProducts, freshOffers, new Date());
+        if (finalPricing.total !== pricing.total || finalPricing.totalSaved !== pricing.totalSaved || finalPricing.rejectedFreeChoices.length) {
+          throw new Error("Prices or offers changed while this sale was open. Check the updated cart and complete the sale again.");
+        }
+        const finalTotals = getPosTotals(finalPricing, discountAmount);
+        if (finalTotals.discountError) throw new Error(finalTotals.discountError);
+
+        const finalUnits = [...unitsByProduct(finalPricing).values()];
+        finalUnits.forEach((entry) => {
+          const stock = getStock(freshProducts.get(entry.productId));
+          if (stock < entry.quantity) {
+            throw new Error(`Not enough stock for ${entry.name}: ${entry.quantity} needed (free items included), ${stock} available.`);
+          }
+        });
+        finalUnits.forEach((entry) => {
+          const remaining = getStock(freshProducts.get(entry.productId)) - entry.quantity;
+          transaction.update(doc(db, "products", entry.productId), { stockQuantity: remaining, inStock: remaining > 0 });
+        });
+
+        const data = {
+          receiptNumber,
+          orderMethod: "pos",
+          items: buildSaleItems(finalPricing),
+          regularSubtotal: finalTotals.regularSubtotal,
+          offerSavings: finalTotals.offerSavings,
+          offersApplied: summarizeOffers(finalPricing),
+          subtotal: finalTotals.subtotal,
+          discount: finalTotals.discount,
+          discountType: "amount",
+          total: finalTotals.total,
+          paymentMethod,
+          paymentStatus: "confirmed",
+          customerId: selectedCustomer?.id || null,
+          customerName: selectedCustomer ? `${selectedCustomer.firstName || ""} ${selectedCustomer.secondName || selectedCustomer.lastName || ""}`.trim() : "Walk-in",
+          customerPhone: normalizedPhone || null,
+          whatsappReceiptRequested: whatsappReceipt,
+          cashierId: auth.currentUser?.uid || null,
+          createdAt: serverTimestamp(),
+        };
+        transaction.set(saleRef, data);
+        return data;
+      });
       invalidateProducts();
-      const saleRef = await addDoc(collection(db, "orders"), saleData);
       const sale = { ...saleData, id: saleRef.id };
       setCart([]);
       setPhone("");
@@ -267,6 +324,8 @@ function Sales() {
     } catch (error) {
       console.error("Unable to complete POS sale:", error);
       setMessage({ type: "error", text: error.message || "Sale could not be completed." });
+      // Show the latest prices and stock so the cashier can review and retry.
+      loadData().catch((loadError) => console.error("Unable to reload POS data:", loadError));
     } finally {
       setProcessing(false);
     }
@@ -353,14 +412,53 @@ function Sales() {
             {matchingCustomers.length > 0 && <div className="customer-suggestions">{matchingCustomers.map((customer) => <button type="button" key={customer.id} onClick={() => selectCustomer(customer)}>{customer.firstName} {customer.secondName || customer.lastName || ""}<small>{customer.whatsappNumber || customer.phone}</small></button>)}</div>}
             {phone && !selectedCustomer && matchingCustomers.length === 0 && <div className="new-customer"><input value={newCustomerName} onChange={(event) => setNewCustomerName(event.target.value)} placeholder="Optional customer name" /><button type="button" onClick={registerCustomer}>Register customer</button><small>Or continue as a walk-in.</small></div>}
           </div>
-          {cart.length === 0 ? <p className="empty-sale">Add products to begin.</p> : cart.map((item) => <div className="sale-line" key={item.id}><div><strong>{item.name}</strong><span>{formatPrice(item.price)} each</span></div><div className="sale-line-controls"><button type="button" onClick={() => changeQuantity(item.id, -1)}><FiMinus /></button><span>{item.quantity}</span><button type="button" onClick={() => changeQuantity(item.id, 1)} disabled={item.quantity >= item.stock}><FiPlus /></button><button type="button" onClick={() => setCart((current) => current.filter((line) => line.id !== item.id))}><FiTrash2 /></button></div></div>)}
+          {cart.length === 0 ? <p className="empty-sale">Add products to begin.</p> : pricing.lines.map((line) => {
+            const item = cart.find((entry) => entry.key === line.key);
+            return <div className={`sale-line ${line.isFree ? "sale-line-free" : ""}`} key={line.key}>
+              <div>
+                <strong>{line.name}{line.isFree && <em className="sale-free-tag">FREE</em>}</strong>
+                {line.isFree
+                  ? <span><s>{formatPrice(line.regularTotal)}</s> {formatPrice(0)}{line.freeForKey ? " · added automatically" : ""}</span>
+                  : <span>{line.saved > 0 && <s>{formatPrice(line.regularTotal)}</s>} {formatPrice(line.lineTotal)}{line.saved > 0 ? "" : ` (${formatPrice(line.regularPrice)} each)`}</span>}
+                {line.offerName && (line.saved > 0 || line.isFree) && <span className="sale-offer-note">{line.offerName} · saves {formatPrice(line.saved)}</span>}
+              </div>
+              <div className="sale-line-controls">
+                {item && !item.freeFor && <button type="button" onClick={() => changeQuantity(item.key, -1)}><FiMinus /></button>}
+                <span>{line.quantity}</span>
+                {item && !item.freeFor && <button type="button" onClick={() => changeQuantity(item.key, 1)} disabled={unitsOf(item.id) >= stockOf(item.id)}><FiPlus /></button>}
+                {item && <button type="button" onClick={() => removeLine(item.key)} aria-label={`Remove ${line.name}`}><FiTrash2 /></button>}
+              </div>
+            </div>;
+          })}
+          {pricing.pendingFreeChoices.map((choice) => (
+            <FreeItemPicker
+              key={choice.offerId}
+              label={`${choice.offerName}: pick ${choice.count} free item${choice.count > 1 ? "s" : ""}`}
+              products={getEligibleProducts(choice.offer, products, { inStockOnly: true })}
+              picks={new Map()}
+              max={choice.count}
+              limitFor={(product) => getStock(product) - unitsOf(product.id)}
+              onChange={(next) => next.forEach((count, id) => {
+                const product = productsById.get(id);
+                if (product) addFreePick(product, choice.offerId, count);
+              })}
+            />
+          ))}
+          {stockIssues.map((entry) => <p key={entry.productId} className="discount-error" role="alert">Not enough stock for {entry.name}: {entry.quantity} needed (free items included), {stockOf(entry.productId)} available.</p>)}
           <div className="payment-options"><strong>Payment method</strong>{paymentMethods.map((method) => <button type="button" key={method.value} className={paymentMethod === method.value ? "active" : ""} onClick={() => setPaymentMethod(method.value)}><span>{method.icon}</span>{method.label}</button>)}</div>
+          {offerSavings > 0 && (
+            <div className="sale-offer-summary">
+              <span>Regular price</span><span>{formatPrice(regularSubtotal)}</span>
+              {pricing.offersApplied.map((offer) => <span key={offer.offerId} className="sale-offer-row"><span>{offer.offerName}</span><span>-{formatPrice(offer.saved)}</span></span>)}
+              <strong>Offer savings</strong><strong>-{formatPrice(offerSavings)}</strong>
+            </div>
+          )}
           <label className="discount-field">Discount (KES)
             <input type="number" inputMode="numeric" min="0" max={subtotal} step="1" placeholder="0" value={discountAmount} onChange={(event) => setDiscountAmount(event.target.value)} aria-invalid={Boolean(discountError)} aria-describedby={discountError ? "pos-discount-error" : undefined} />
           </label>
           {discountError && <small id="pos-discount-error" className="discount-error" role="alert">{discountError}</small>}
           <div className="sale-total"><span>Subtotal</span><strong>{formatPrice(subtotal)}</strong><span>Payable</span><strong>{formatPrice(total)}</strong></div>
-          <button type="button" className="complete-sale-button" disabled={!cart.length || processing || Boolean(discountError)} onClick={completeSale}>{processing ? "Completing..." : "Complete Sale"}</button>
+          <button type="button" className="complete-sale-button" disabled={!cart.length || processing || Boolean(discountError) || stockIssues.length > 0} onClick={completeSale}>{processing ? "Completing..." : "Complete Sale"}</button>
         </aside>
       </div>
     </div>

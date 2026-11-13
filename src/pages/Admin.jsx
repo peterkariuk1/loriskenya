@@ -7,7 +7,7 @@ import { doc, getDoc } from "firebase/firestore";
 import {
   FiMenu, FiX, FiHome, FiShoppingBag, FiUsers, FiPackage,
   FiLogOut, FiChevronLeft, FiChevronRight,
-  FiList, FiLoader
+  FiList, FiLoader, FiTag
 } from "react-icons/fi";
 import logoImage from "../assets/lorislogo.png";
 import AdminOrders from "../components/AdminOrders";
@@ -16,6 +16,7 @@ import UploadProducts from "../components/UploadProducts";
 import Customers from "../components/Customers";
 import Sales from "../components/Sales";
 import AllSales from "../components/AllSales";
+import AdminOffers from "../components/AdminOffers";
 import Dashboard from "../components/Dashboard";
 import { Helmet } from 'react-helmet'
 
@@ -139,6 +140,8 @@ const Admin = () => {
         return showProductUpload
           ? <><button type="button" className="admin-back-button" onClick={() => setShowProductUpload(false)}>Back to Products</button><UploadProducts /></>
           : <UpdateProducts onAddProduct={() => setShowProductUpload(true)} />;
+      case "offers":
+        return <AdminOffers />;
       case "customers":
         return <Customers />;
       default:
@@ -237,6 +240,13 @@ const Admin = () => {
                 >
                   <FiPackage size={18} />
                   <span>Products</span>
+                </button>
+              </li>
+
+              <li className={activeTab === "offers" ? "active" : ""}>
+                <button onClick={() => handleTabChange("offers")}>
+                  <FiTag size={18} />
+                  <span>Offers</span>
                 </button>
               </li>
 

@@ -3,7 +3,7 @@ import { collection, getDocs, orderBy, query } from "firebase/firestore";
 import { FiMessageCircle, FiRefreshCw } from "react-icons/fi";
 import { db } from "../../firebase/firebaseConfig";
 import { toWhatsAppPhone } from "../utils/phone";
-import { getReceiptGreeting, getSaleDiscountAmount } from "../utils/receipt.js";
+import { formatReceiptItems, getReceiptGreeting, getReceiptOfferLine, getSaleDiscountAmount } from "../utils/receipt.js";
 import { REVIEW_URL } from "../utils/reviewConfig.js";
 import { shouldIncludeReviewLink } from "../utils/reviewLink.js";
 import "../styles/sales.css";
@@ -17,9 +17,9 @@ const formatDate = (value) => {
 };
 
 const createMessage = (sale, includeReviewLink = false) => {
-  const items = (sale.items || []).map((item) => `${item.name} x${item.quantity}`).join(", ");
+  const items = formatReceiptItems(sale);
   const discount = getSaleDiscountAmount(sale);
-  const discountLine = discount > 0 ? `\nDiscount: ${formatPrice(discount)}` : "";
+  const discountLine = `${getReceiptOfferLine(sale)}${discount > 0 ? `\nDiscount: ${formatPrice(discount)}` : ""}`;
   const reviewLine = includeReviewLink
     ? `\n\nEnjoyed shopping with us? Rate us here: ${REVIEW_URL}`
     : "";

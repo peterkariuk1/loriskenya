@@ -1,0 +1,91 @@
+/* Shared price-cut display (cards, product page, cart). */
+.offer-price {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.offer-price-was {
+  color: #c62828;
+  text-decoration-color: #c62828;
+  font-size: 0.6em;
+  font-weight: 400;
+}
+
+.offer-price.on-sale .offer-price-now {
+  color: #1A1A1A;
+  font-weight: 600;
+}
+
+.offer-sale-tag {
+  align-self: center;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: #1A1A1A;
+  color: #BA9C60;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* Bundle / buy-get-free tag on product cards, e.g. "2 for KES 3,000" */
+.offer-deal-tag {
+  padding: 2px 7px;
+  border: 1px solid #BA9C60;
+  border-radius: 3px;
+  color: #483F2E;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+/* Best-seller pill on product images (top-left; sale tags sit in the price row) */
+.bestseller-pill {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px 4px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 999px;
+  background: linear-gradient(135deg, #BA9C60 0%, #8F784E 100%);
+  color: #1A1A1A;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  line-height: 1.2;
+  text-transform: uppercase;
+  box-shadow: 0 2px 8px rgba(26, 26, 26, 0.3);
+  pointer-events: none;
+}
+
+.bestseller-pill-star {
+  font-size: 11px;
+  line-height: 1;
+}
+
+@media (max-width: 480px) {
+  .bestseller-pill {
+    top: 7px;
+    left: 7px;
+    padding: 3px 8px 3px 6px;
+    font-size: 9px;
+    letter-spacing: 0.08em;
+  }
+}

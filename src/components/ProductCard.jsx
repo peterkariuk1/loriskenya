@@ -7,6 +7,10 @@ import { saveStorefrontEntry } from "../hooks/useStorefrontScrollRestoration";
 import { getStockQuantity, isProductAvailable } from "../utils/inventory";
 import { recordClick } from "../utils/personalizationStore.js";
 import WhatsAppOrderButton from "./WhatsAppOrderButton.jsx";
+import OfferPrice from "./OfferPrice.jsx";
+import { useStorefrontOffers } from "../data/offerStore.js";
+import { getDisplayPrice } from "../offers/pricing.js";
+import { describeOffer } from "../offers/offerModel.js";
 
 const capitalizeWords = (value) => {
   if (!value) return "";
@@ -41,6 +45,8 @@ const ProductCard = ({ product, formatPrice, onAddToCart, onShare }) => {
   const [quantity, setQuantity] = useState(1);
   const isAvailable = isProductAvailable(product);
   const maxQuantity = getStockQuantity(product);
+  const offers = useStorefrontOffers();
+  const display = getDisplayPrice(product, offers);
   const productUrl = `/product/?category=${encodeURIComponent(
     product.category || "Uncategorized"
   )}&pid=${product.id}`;
@@ -81,14 +87,13 @@ const ProductCard = ({ product, formatPrice, onAddToCart, onShare }) => {
       role="link"
       aria-label={`View details for ${capitalizeWords(product.name)}`}
     >
-      {product.isBestSeller && (
-        <div className="bestseller-badge" title="Best Seller">
-          <span className="star">★</span>
-          <span className="bestseller-text">Best Seller</span>
-        </div>
-      )}
-
       <div className="product-card-image-wrap">
+        {product.isBestSeller && (
+          <span className="bestseller-pill">
+            <span className="bestseller-pill-star" aria-hidden="true">★</span>
+            Best seller
+          </span>
+        )}
         <Motion.img
           src={getProductImage(product)}
           alt={product.name || "Product Image"}
@@ -117,8 +122,11 @@ const ProductCard = ({ product, formatPrice, onAddToCart, onShare }) => {
 
       <div className="product-card-content">
         <div className="product-card-price-row">
-          <p className="grid-item-price">{formatPrice(product.price)}</p>
-          {product.discount && (
+          <p className="grid-item-price"><OfferPrice display={display} formatPrice={formatPrice} /></p>
+          {display.offer && display.offer.type !== "price_cut" && (
+            <span className="offer-deal-tag">{describeOffer(display.offer)}</span>
+          )}
+          {product.discount && !display.offer && (
             <span className="product-discount-badge">{product.discount}% off</span>
           )}
         </div>

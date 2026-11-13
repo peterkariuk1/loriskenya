@@ -8,6 +8,8 @@ import {
   createWhatsAppOrderId,
   getWhatsAppOrderUrl,
 } from "../utils/whatsappOrder.js";
+import { useStorefrontOffers } from "../data/offerStore.js";
+import { computeCartTotals } from "../offers/pricing.js";
 import "../styles/whatsappOrder.css";
 
 const getProductUrl = (product) => (
@@ -23,6 +25,7 @@ const getSize = (product) => (
 const WhatsAppOrderButton = ({ product, quantity = 1, className = "", label = "Order on WhatsApp" }) => {
   const [busy, setBusy] = useState(false);
   const available = isProductAvailable(product);
+  const offers = useStorefrontOffers();
 
   const handleClick = async (event) => {
     event.stopPropagation();
@@ -34,11 +37,11 @@ const WhatsAppOrderButton = ({ product, quantity = 1, className = "", label = "O
         alert("Sorry, that's more than we currently have available.");
         return;
       }
-      const item = { name: product.name, size: getSize(product), quantity, price: Number(product.price) || 0 };
+      const pricing = computeCartTotals([{ product, quantity, size: getSize(product) }], offers);
       const message = buildWhatsAppOrderMessage(
         createWhatsAppOrderId(),
-        [item],
-        item.price * quantity,
+        pricing.lines,
+        pricing.total,
         getProductUrl(product)
       );
       window.open(getWhatsAppOrderUrl(message), "_blank");

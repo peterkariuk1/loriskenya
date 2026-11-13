@@ -27,3 +27,18 @@ export const getSaleDiscountAmount = (sale) => {
   if (Number.isFinite(percent) && percent > 0 && Number.isFinite(subtotal)) return subtotal * (percent / 100);
   return 0;
 };
+
+const formatKsh = (value) => `KSh ${Number(value || 0).toLocaleString()}`;
+
+// "Amber x2, Cedar x1" for older sales; offer sales add the offer name, saving and FREE items.
+export const formatReceiptItems = (sale) => (sale?.items || []).map((item) => {
+  const base = `${item.name} x${item.quantity}`;
+  if (item.isFree) return `${base} FREE${item.offerName ? ` (${item.offerName})` : ''}`;
+  if (item.offerName && Number(item.saved) > 0) return `${base} (${item.offerName}, saved ${formatKsh(item.saved)})`;
+  return base;
+}).join(', ');
+
+export const getReceiptOfferLine = (sale) => {
+  const savings = Number(sale?.offerSavings);
+  return Number.isFinite(savings) && savings > 0 ? `\nOffer savings: ${formatKsh(savings)}` : '';
+};

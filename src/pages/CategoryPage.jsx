@@ -32,8 +32,9 @@ const PAGE_SIZE = 24;
 
 const formatPrice = (price) => `KSh ${Number(price || 0).toLocaleString()}`;
 
-const CategoryPage = ({ slug }) => {
-  const config = getStorefrontCategory(slug);
+// `config` overrides the built-in category (used by offer pages); keep it stable (memoised).
+const CategoryPage = ({ slug, config: configOverride }) => {
+  const config = configOverride || getStorefrontCategory(slug);
   const location = useLocation();
   const navigationType = useNavigationType();
   const [searchParams] = useSearchParams();
@@ -152,6 +153,7 @@ const CategoryPage = ({ slug }) => {
 
       <section className="category-hero">
         <h1>{config.title}</h1>
+        {config.subtitle && <p className="category-hero-sub">{config.subtitle}</p>}
       </section>
 
       <main id="grid-section" className="category-page">

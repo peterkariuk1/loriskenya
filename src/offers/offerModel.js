@@ -32,6 +32,33 @@ export const DEFAULT_PARAMS = {
   buy_get_free: { buyQty: "2", freeQty: "1", freeFrom: "same_product" },
 };
 
+// Homepage banner look, edited live in the admin form.
+export const BANNER_ALIGNMENTS = ["left", "center", "right"];
+export const BANNER_EFFECTS = [
+  { value: "none", label: "None" },
+  { value: "shimmer", label: "Shimmer" },
+  { value: "glow", label: "Gold glow" },
+  { value: "gradient", label: "Moving gradient" },
+];
+export const DEFAULT_BANNER_STYLE = {
+  background: "#1A1A1A",
+  textColor: "#F5EFE0",
+  accentColor: "#BA9C60",
+  align: "center",
+  effect: "shimmer",
+};
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+export const normalizeBannerStyle = (style) => {
+  const merged = { ...DEFAULT_BANNER_STYLE, ...(style || {}) };
+  return {
+    background: HEX_COLOR.test(merged.background) ? merged.background : DEFAULT_BANNER_STYLE.background,
+    textColor: HEX_COLOR.test(merged.textColor) ? merged.textColor : DEFAULT_BANNER_STYLE.textColor,
+    accentColor: HEX_COLOR.test(merged.accentColor) ? merged.accentColor : DEFAULT_BANNER_STYLE.accentColor,
+    align: BANNER_ALIGNMENTS.includes(merged.align) ? merged.align : DEFAULT_BANNER_STYLE.align,
+    effect: BANNER_EFFECTS.some((effect) => effect.value === merged.effect) ? merged.effect : DEFAULT_BANNER_STYLE.effect,
+  };
+};
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const EXPIRY_PRESETS = [
   { value: "1w", label: "1 week", apply: (start) => new Date(start.getTime() + 7 * DAY_MS) },
@@ -64,6 +91,19 @@ export const getOfferStatus = (offer, now = new Date()) => {
 };
 
 export const isOfferActive = (offer, now = new Date()) => getOfferStatus(offer, now) === STATUS.ACTIVE;
+
+const millis = (value) => toDate(value)?.getTime() || 0;
+
+// The one offer for the homepage banner. Admin saves keep a single offer switched on;
+// if two ever are (a race, or data from before that rule), the most recently selected wins,
+// then the one ending soonest, then the newest.
+export const pickBannerOffer = (offers = [], now = new Date()) => offers
+  .filter((offer) => offer.showInBanner && isOfferActive(offer, now))
+  .sort((a, b) => (
+    millis(b.bannerSelectedAt) - millis(a.bannerSelectedAt)
+    || millis(a.endAt) - millis(b.endAt)
+    || millis(b.createdAt) - millis(a.createdAt)
+  ))[0] || null;
 
 export const offerCoversProduct = (offer, product) => {
   if (!offer || !product) return false;
@@ -270,6 +310,7 @@ export const buildOfferDoc = (offer) => {
     categories: byCategory ? [...(offer.categories || [])] : [],
     params,
     showInBanner: Boolean(offer.showInBanner),
+    bannerStyle: normalizeBannerStyle(offer.bannerStyle),
     paused: Boolean(offer.paused),
     startAt: toDate(offer.startAt),
     endAt: toDate(offer.endAt),

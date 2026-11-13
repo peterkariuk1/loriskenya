@@ -18,6 +18,8 @@ import Maintenance from "../pages/Maintenance.jsx";
 import AllProducts from "../pages/AllProducts.jsx";
 import Profile from "../pages/Profile.jsx";
 import CategoryPage from "../pages/CategoryPage.jsx";
+import OfferPage from "../pages/OfferPage.jsx";
+import OffersPage from "../pages/OffersPage.jsx";
 import { STOREFRONT_CATEGORIES } from "../utils/storefrontCategories.js";
 import ProtectedRoute from "../components/ProtectedRoute.jsx";
 
@@ -69,6 +71,8 @@ function App() {
             <Route path="/orders" element={<Orders />}></Route>
             <Route path="*" element={<NotFound />}></Route>
             <Route path="/all-products" element={<AllProducts />}></Route>
+            <Route path="/offers" element={<OffersPage />}></Route>
+            <Route path="/offers/:offerId" element={<OfferPage />}></Route>
             {STOREFRONT_CATEGORIES.map(({ slug }) => (
               <Route key={slug} path={`/${slug}`} element={<CategoryPage key={slug} slug={slug} />} />
             ))}

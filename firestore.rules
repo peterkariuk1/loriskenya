@@ -1,0 +1,783 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function currentUserPath() {
+      return userPath(request.auth.uid);
+    }
+
+    function shopPath(shopId) {
+      return /databases/$(database)/documents/shops/$(shopId);
+    }
+
+    function shopDirectoryPath(shopId) {
+      return /databases/$(database)/documents/shop_directory/$(shopId);
+    }
+
+    function stockPath(shopId, productId) {
+      return /databases/$(database)/documents/shop_stock/$(shopId + "__" + productId);
+    }
+
+    function movementPath(movementId) {
+      return /databases/$(database)/documents/stock_movements/$(movementId);
+    }
+
+    function transferPath(transferId) {
+      return /databases/$(database)/documents/stock_transfers/$(transferId);
+    }
+
+    function orderPath(orderId) {
+      return /databases/$(database)/documents/orders/$(orderId);
+    }
+
+    function productPath(productId) {
+      return /databases/$(database)/documents/products/$(productId);
+    }
+
+    function isSuperAdmin() {
+      return signedIn()
+        && exists(currentUserPath())
+        && get(currentUserPath()).data.role == "super_admin";
+    }
+
+    function currentShopId() {
+      return get(currentUserPath()).data.shopId;
+    }
+
+    function isActiveShop(shopId) {
+      return shopId is string
+        && shopId.size() > 0
+        && exists(shopPath(shopId))
+        && get(shopPath(shopId)).data.active == true;
+    }
+
+    function isShopAdmin() {
+      return signedIn()
+        && exists(currentUserPath())
+        && get(currentUserPath()).data.role == "admin"
+        && get(currentUserPath()).data.shopId is string
+        && get(currentUserPath()).data.shopId.size() > 0
+        && isActiveShop(get(currentUserPath()).data.shopId);
+    }
+
+    function hasShopPermission(permission) {
+      return isShopAdmin()
+        && get(shopPath(currentShopId())).data.permissions.get(permission, false) == true;
+    }
+
+    function hasProductPermission(permission) {
+      return isShopAdmin()
+        && get(shopPath(currentShopId())).data.permissions.products.get(permission, false) == true;
+    }
+
+    function canEditStockFor(shopId) {
+      return isSuperAdmin()
+        || (isShopAdmin()
+          && currentShopId() == shopId
+          && hasProductPermission("editStock"));
+    }
+
+    function validPermissions(permissions) {
+      return permissions is map
+        && permissions.keys().hasOnly(["dashboard", "offers", "customers", "orders", "products"])
+        && permissions.keys().hasAll(["dashboard", "offers", "customers", "orders", "products"])
+        && permissions.dashboard is bool
+        && permissions.offers is bool
+        && permissions.customers is bool
+        && permissions.orders is bool
+        && permissions.products is map
+        && permissions.products.keys().hasOnly(["editStock", "editProduct"])
+        && permissions.products.keys().hasAll(["editStock", "editProduct"])
+        && permissions.products.editStock is bool
+        && permissions.products.editProduct is bool;
+    }
+
+    function validShopData(data) {
+      return data.keys().hasOnly([
+          "name", "active", "isMain", "permissions", "createdAt", "updatedAt"
+        ])
+        && data.keys().hasAll([
+          "name", "active", "isMain", "permissions", "createdAt", "updatedAt"
+        ])
+        && data.name is string
+        && data.name.size() > 0
+        && data.name.size() <= 100
+        && data.active is bool
+        && data.isMain is bool
+        && validPermissions(data.permissions)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function directoryMatchesAfter(shopId, name, active) {
+      return existsAfter(shopDirectoryPath(shopId))
+        && getAfter(shopDirectoryPath(shopId)).data.keys().hasOnly(["shopId", "name", "active"])
+        && getAfter(shopDirectoryPath(shopId)).data.keys().hasAll(["shopId", "name", "active"])
+        && getAfter(shopDirectoryPath(shopId)).data.shopId == shopId
+        && getAfter(shopDirectoryPath(shopId)).data.name == name
+        && getAfter(shopDirectoryPath(shopId)).data.active == active;
+    }
+
+    function validPosOrderForShop(orderData, shopId) {
+      return orderData.orderMethod == "pos"
+        && orderData.shopId == shopId
+        && orderData.shopName is string
+        && orderData.stockLines is map;
+    }
+
+    function posOrderAfterContains(orderId, shopId, productId, quantity) {
+      return orderId is string
+        && existsAfter(orderPath(orderId))
+        && validPosOrderForShop(getAfter(orderPath(orderId)).data, shopId)
+        && getAfter(orderPath(orderId)).data.stockLines.get(productId, 0) == quantity;
+    }
+
+    function adjustmentMovementAfterMatches(movementId, shopId, productId, beforeQty, afterQty) {
+      return movementId is string
+        && existsAfter(movementPath(movementId))
+        && getAfter(movementPath(movementId)).data.shopId == shopId
+        && getAfter(movementPath(movementId)).data.productId == productId
+        && getAfter(movementPath(movementId)).data.type in ["Restock/Add", "Remove/Correction"]
+        && getAfter(movementPath(movementId)).data.previousQty == beforeQty
+        && getAfter(movementPath(movementId)).data.newQty == afterQty
+        && getAfter(movementPath(movementId)).data.change == afterQty - beforeQty;
+    }
+
+    function transferAfterMatchesStock(transferId, shopId, productId, previousQty, nextQty, operationType) {
+      return transferId is string
+        && existsAfter(transferPath(transferId))
+        && getAfter(transferPath(transferId)).data.productId == productId
+        && getAfter(transferPath(transferId)).data.quantity > 0
+        && (
+          (operationType == "transfer_out"
+            && getAfter(transferPath(transferId)).data.fromShopId == shopId
+            && getAfter(transferPath(transferId)).data.fromBefore == previousQty
+            && getAfter(transferPath(transferId)).data.fromAfter == nextQty)
+          ||
+          (operationType == "transfer_in"
+            && getAfter(transferPath(transferId)).data.toShopId == shopId
+            && getAfter(transferPath(transferId)).data.toBefore == previousQty
+            && getAfter(transferPath(transferId)).data.toAfter == nextQty)
+        );
+    }
+
+    function validStockRecord(stockId, shopId, productId, previousQty) {
+      let data = request.resource.data;
+      return data.keys().hasOnly([
+          "shopId", "productId", "quantity", "updatedAt", "updatedBy",
+          "lastOperationType", "lastOperationId"
+        ])
+        && data.keys().hasAll([
+          "shopId", "productId", "quantity", "updatedAt", "updatedBy",
+          "lastOperationType", "lastOperationId"
+        ])
+        && data.shopId == shopId
+        && data.productId == productId
+        && stockId == shopId + "__" + productId
+        && data.quantity is number
+        && data.quantity >= 0
+        && data.updatedAt is timestamp
+        && data.updatedBy == request.auth.uid
+        && data.lastOperationType is string
+        && data.lastOperationId is string
+        && data.lastOperationId.size() > 0
+        && (
+          (data.lastOperationType == "sale"
+            && (isSuperAdmin() || (isShopAdmin() && currentShopId() == shopId))
+            && previousQty > data.quantity
+            && posOrderAfterContains(data.lastOperationId, shopId, productId, previousQty - data.quantity))
+          ||
+          (data.lastOperationType == "adjustment"
+            && canEditStockFor(shopId)
+            && adjustmentMovementAfterMatches(data.lastOperationId, shopId, productId, previousQty, data.quantity))
+          ||
+          (data.lastOperationType in ["transfer_out", "transfer_in"]
+            && (isSuperAdmin() || (isShopAdmin() && hasProductPermission("editStock")))
+            && transferAfterMatchesStock(
+              data.lastOperationId, shopId, productId, previousQty, data.quantity, data.lastOperationType
+            ))
+          ||
+          (data.lastOperationType == "migration"
+            && isSuperAdmin()
+            && get(shopPath(shopId)).data.isMain == true
+            && previousQty == 0)
+        );
+    }
+
+    function validProductSaleUpdate(productId) {
+      let orderId = request.resource.data.stockOperationId;
+      let oldTotal = resource.data.stockQuantity;
+      let newTotal = request.resource.data.stockQuantity;
+      return request.resource.data.stockOperationType == "sale"
+        && (isSuperAdmin() || isShopAdmin())
+        && orderId is string
+        && existsAfter(orderPath(orderId))
+        && getAfter(orderPath(orderId)).data.orderMethod == "pos"
+        && getAfter(orderPath(orderId)).data.stockLines is map
+        && getAfter(orderPath(orderId)).data.stockLines.get(productId, 0) > 0
+        && newTotal == oldTotal - getAfter(orderPath(orderId)).data.stockLines.get(productId, 0)
+        && isActiveShop(getAfter(orderPath(orderId)).data.shopId)
+        && (isSuperAdmin() || getAfter(orderPath(orderId)).data.shopId == currentShopId());
+    }
+
+    function validProductAdjustmentUpdate(productId) {
+      let movementId = request.resource.data.stockOperationId;
+      let movementPathValue = movementPath(movementId);
+      return request.resource.data.stockOperationType == "adjustment"
+        && (isSuperAdmin() || hasProductPermission("editStock"))
+        && existsAfter(movementPathValue)
+        && getAfter(movementPathValue).data.productId == productId
+        && getAfter(movementPathValue).data.shopId is string
+        && getAfter(movementPathValue).data.type in ["Restock/Add", "Remove/Correction"]
+        && getAfter(movementPathValue).data.productTotalBefore == resource.data.stockQuantity
+        && getAfter(movementPathValue).data.productTotalAfter == request.resource.data.stockQuantity
+        && getAfter(movementPathValue).data.change
+          == request.resource.data.stockQuantity - resource.data.stockQuantity
+        && (isSuperAdmin() || getAfter(movementPathValue).data.shopId == currentShopId());
+    }
+
+    function validNewProductData(data) {
+      return data.stockQuantity is number
+        && data.stockQuantity == 0
+        && data.inStock == false;
+    }
+
+    function validProductStockUpdate(productId) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "stockQuantity", "inStock", "updatedAt", "stockOperationType", "stockOperationId"
+        ])
+        && request.resource.data.stockQuantity is number
+        && request.resource.data.stockQuantity >= 0
+        && request.resource.data.inStock is bool
+        && request.resource.data.inStock == (request.resource.data.stockQuantity > 0)
+        && request.resource.data.updatedAt is timestamp
+        && request.resource.data.stockOperationId is string
+        && (
+          validProductSaleUpdate(productId)
+          || validProductAdjustmentUpdate(productId)
+        );
+    }
+
+    function validStockMovementData(movement) {
+      return movement.keys().hasOnly([
+          "shopId", "productId", "productName", "change", "previousQty", "newQty",
+          "productTotalBefore", "productTotalAfter", "type", "note", "createdBy",
+          "createdAt", "operationId"
+        ])
+        && movement.keys().hasAll([
+          "shopId", "productId", "productName", "change", "previousQty", "newQty",
+          "productTotalBefore", "productTotalAfter", "type", "note", "createdBy",
+          "createdAt", "operationId"
+        ])
+        && movement.shopId is string
+        && movement.productId is string
+        && movement.productName is string
+        && movement.change is number
+        && movement.previousQty is number
+        && movement.previousQty >= 0
+        && movement.newQty is number
+        && movement.newQty >= 0
+        && movement.change == movement.newQty - movement.previousQty
+        && movement.productTotalBefore is number
+        && movement.productTotalBefore >= 0
+        && movement.productTotalAfter is number
+        && movement.productTotalAfter >= 0
+        && movement.type in [
+          "Restock/Add", "Remove/Correction", "sale", "transfer_out", "transfer_in"
+        ]
+        && movement.note is string
+        && movement.note.size() <= 500
+        && movement.createdBy == request.auth.uid
+        && movement.createdAt is timestamp
+        && movement.operationId is string
+        && movement.operationId.size() > 0;
+    }
+
+    function movementMatchesTransfer(movement, transferId, movementType, shopId, previousQty, nextQty) {
+      return existsAfter(transferPath(transferId))
+        && movement.operationId == transferId
+        && movement.type == movementType
+        && movement.shopId == shopId
+        && movement.productId == getAfter(transferPath(transferId)).data.productId
+        && movement.previousQty == previousQty
+        && movement.newQty == nextQty
+        && movement.change == nextQty - previousQty
+        && movement.productTotalBefore == movement.productTotalAfter;
+    }
+
+    function validMovementCreate(movementId, movement) {
+      return validStockMovementData(movement)
+        && isActiveShop(movement.shopId)
+        && (
+          (movement.type in ["Restock/Add", "Remove/Correction"]
+            && movement.operationId == movementId
+            && canEditStockFor(movement.shopId)
+            && adjustmentMovementAfterMatches(
+              movementId, movement.shopId, movement.productId, movement.previousQty, movement.newQty
+            ))
+            && existsAfter(productPath(movement.productId))
+            && getAfter(productPath(movement.productId)).data.stockQuantity == movement.productTotalAfter
+            && getAfter(productPath(movement.productId)).data.stockOperationType == "adjustment"
+            && getAfter(productPath(movement.productId)).data.stockOperationId == movementId
+            && get(productPath(movement.productId)).data.stockQuantity == movement.productTotalBefore
+          ||
+          (movement.type == "sale"
+            && posOrderAfterContains(
+              movement.operationId, movement.shopId, movement.productId, -movement.change
+            )
+            && movement.change < 0
+            && movement.productTotalAfter
+              == movement.productTotalBefore + movement.change
+            && (isSuperAdmin() || (isShopAdmin() && currentShopId() == movement.shopId)))
+          ||
+          (movement.type == "transfer_out"
+            && movementMatchesTransfer(
+              movement, movement.operationId, "transfer_out", movement.shopId,
+              movement.previousQty, movement.newQty
+            )
+            && (isSuperAdmin() || (isShopAdmin()
+              && currentShopId() == getAfter(transferPath(movement.operationId)).data.fromShopId
+              && hasProductPermission("editStock"))))
+          ||
+          (movement.type == "transfer_in"
+            && movementMatchesTransfer(
+              movement, movement.operationId, "transfer_in", movement.shopId,
+              movement.previousQty, movement.newQty
+            )
+            && (isSuperAdmin() || (isShopAdmin()
+              && currentShopId() == getAfter(transferPath(movement.operationId)).data.fromShopId
+              && hasProductPermission("editStock"))))
+        );
+    }
+
+    function currentStockQuantity(shopId, productId) {
+      return exists(stockPath(shopId, productId))
+        ? get(stockPath(shopId, productId)).data.quantity
+        : 0;
+    }
+
+    function validTransferRecord(transferId, transfer) {
+      return transfer.keys().hasOnly([
+          "productId", "productName", "fromShopId", "fromShopName", "toShopId",
+          "toShopName", "quantity", "note", "createdBy", "createdByName", "createdAt",
+          "fromBefore", "fromAfter", "toBefore", "toAfter", "fromMovementId", "toMovementId"
+        ])
+        && transfer.keys().hasAll([
+          "productId", "productName", "fromShopId", "fromShopName", "toShopId",
+          "toShopName", "quantity", "note", "createdBy", "createdByName", "createdAt",
+          "fromBefore", "fromAfter", "toBefore", "toAfter", "fromMovementId", "toMovementId"
+        ])
+        && transfer.productId is string
+        && transfer.productName is string
+        && transfer.fromShopId is string
+        && transfer.fromShopName is string
+        && transfer.toShopId is string
+        && transfer.toShopName is string
+        && transfer.fromShopId != transfer.toShopId
+        && isActiveShop(transfer.fromShopId)
+        && isActiveShop(transfer.toShopId)
+        && exists(productPath(transfer.productId))
+        && get(productPath(transfer.productId)).data.name == transfer.productName
+        && get(shopPath(transfer.fromShopId)).data.name == transfer.fromShopName
+        && get(shopPath(transfer.toShopId)).data.name == transfer.toShopName
+        && transfer.quantity is number
+        && transfer.quantity > 0
+        && transfer.note is string
+        && transfer.note.size() <= 500
+        && transfer.createdBy == request.auth.uid
+        && transfer.createdByName is string
+        && transfer.createdAt is timestamp
+        && transfer.fromBefore is number
+        && transfer.fromBefore >= transfer.quantity
+        && transfer.fromAfter == transfer.fromBefore - transfer.quantity
+        && transfer.toBefore is number
+        && transfer.toBefore >= 0
+        && transfer.toAfter == transfer.toBefore + transfer.quantity
+        && transfer.fromMovementId is string
+        && transfer.toMovementId is string
+        && transfer.fromMovementId != transfer.toMovementId
+        && (
+          isSuperAdmin()
+          || (isShopAdmin()
+            && currentShopId() == transfer.fromShopId
+            && hasProductPermission("editStock"))
+        )
+        && exists(stockPath(transfer.fromShopId, transfer.productId))
+        && get(stockPath(transfer.fromShopId, transfer.productId)).data.quantity == transfer.fromBefore
+        && currentStockQuantity(transfer.toShopId, transfer.productId) == transfer.toBefore
+        && existsAfter(stockPath(transfer.fromShopId, transfer.productId))
+        && getAfter(stockPath(transfer.fromShopId, transfer.productId)).data.quantity == transfer.fromAfter
+        && existsAfter(stockPath(transfer.toShopId, transfer.productId))
+        && getAfter(stockPath(transfer.toShopId, transfer.productId)).data.quantity == transfer.toAfter
+        && existsAfter(movementPath(transfer.fromMovementId))
+        && getAfter(movementPath(transfer.fromMovementId)).data.operationId == transferId
+        && getAfter(movementPath(transfer.fromMovementId)).data.type == "transfer_out"
+        && getAfter(movementPath(transfer.fromMovementId)).data.shopId == transfer.fromShopId
+        && getAfter(movementPath(transfer.fromMovementId)).data.productId == transfer.productId
+        && getAfter(movementPath(transfer.fromMovementId)).data.previousQty == transfer.fromBefore
+        && getAfter(movementPath(transfer.fromMovementId)).data.newQty == transfer.fromAfter
+        && getAfter(movementPath(transfer.fromMovementId)).data.change == 0 - transfer.quantity
+        && existsAfter(movementPath(transfer.toMovementId))
+        && getAfter(movementPath(transfer.toMovementId)).data.operationId == transferId
+        && getAfter(movementPath(transfer.toMovementId)).data.type == "transfer_in"
+        && getAfter(movementPath(transfer.toMovementId)).data.shopId == transfer.toShopId
+        && getAfter(movementPath(transfer.toMovementId)).data.productId == transfer.productId
+        && getAfter(movementPath(transfer.toMovementId)).data.previousQty == transfer.toBefore
+        && getAfter(movementPath(transfer.toMovementId)).data.newQty == transfer.toAfter
+        && getAfter(movementPath(transfer.toMovementId)).data.change == transfer.quantity;
+    }
+
+    function allowedWebStatusTransition(previousStatus, nextStatus) {
+      return previousStatus != nextStatus
+        && nextStatus in ["confirmed", "processing", "shipped", "delivered", "cancelled"]
+        && (
+          (previousStatus == "pending"
+            && nextStatus in ["confirmed", "processing", "shipped", "delivered", "cancelled"])
+          || (previousStatus == "confirmed"
+            && nextStatus in ["processing", "shipped", "delivered", "cancelled"])
+          || (previousStatus == "processing"
+            && nextStatus in ["shipped", "delivered", "cancelled"])
+          || (previousStatus == "shipped"
+            && nextStatus in ["delivered", "cancelled"])
+        );
+    }
+
+    function validShopWebOrderUpdate() {
+      return isShopAdmin()
+        && hasShopPermission("orders")
+        && resource.data.get("orderMethod", "website") != "pos"
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "status", "updatedAt", "handledByShopId", "handledByShopName", "handledByUid"
+        ])
+        && allowedWebStatusTransition(
+          resource.data.get("status", "pending"),
+          request.resource.data.get("status", "")
+        )
+        && (
+          !("handledByShopId" in resource.data)
+          || resource.data.handledByShopId == currentShopId()
+        )
+        && request.resource.data.handledByShopId == currentShopId()
+        && request.resource.data.handledByShopName
+          == get(shopPath(currentShopId())).data.name
+        && request.resource.data.handledByUid == request.auth.uid
+        && request.resource.data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if (signedIn() && request.auth.uid == userId) || isSuperAdmin();
+      allow list: if isSuperAdmin();
+
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.role == "customer"
+        && !("shopId" in request.resource.data);
+
+      allow update: if (
+          signedIn()
+          && request.auth.uid == userId
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["role", "shopId"])
+        )
+        || (
+          isSuperAdmin()
+          && request.auth.uid != userId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["role", "shopId"])
+          && request.resource.data.role in ["admin", "customer"]
+          && (
+            (request.resource.data.role == "customer"
+              && !("shopId" in request.resource.data))
+            || (request.resource.data.role == "admin"
+              && request.resource.data.shopId is string
+              && isActiveShop(request.resource.data.shopId))
+          )
+        );
+
+      allow delete: if false;
+
+      match /orders/{orderId} {
+        allow get, list: if (signedIn() && request.auth.uid == userId)
+          || isSuperAdmin()
+          || hasShopPermission("orders");
+        allow create: if signedIn() && request.auth.uid == userId;
+        allow update: if (signedIn() && request.auth.uid == userId)
+          || isSuperAdmin()
+          || (
+            hasShopPermission("orders")
+            && get(orderPath(orderId)).data.handledByShopId == currentShopId()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status", "updatedAt"])
+            && request.resource.data.status == get(orderPath(orderId)).data.status
+          );
+        allow delete: if signedIn() && request.auth.uid == userId;
+      }
+    }
+
+    match /shops/{shopId} {
+      allow get: if isSuperAdmin()
+        || (isShopAdmin() && currentShopId() == shopId);
+      allow list: if isSuperAdmin();
+      allow create, update: if isSuperAdmin()
+        && validShopData(request.resource.data)
+        && directoryMatchesAfter(shopId, request.resource.data.name, request.resource.data.active);
+      allow delete: if false;
+    }
+
+    match /shop_directory/{shopId} {
+      allow get, list: if isSuperAdmin() || hasProductPermission("editStock");
+      allow create, update: if isSuperAdmin()
+        && request.resource.data.keys().hasOnly(["shopId", "name", "active"])
+        && request.resource.data.keys().hasAll(["shopId", "name", "active"])
+        && request.resource.data.shopId == shopId
+        && request.resource.data.name is string
+        && request.resource.data.active is bool
+        && existsAfter(shopPath(shopId))
+        && getAfter(shopPath(shopId)).data.name == request.resource.data.name
+        && getAfter(shopPath(shopId)).data.active == request.resource.data.active;
+      allow delete: if false;
+    }
+
+    match /products/{productId} {
+      allow get, list: if true;
+
+      allow create: if (isSuperAdmin()
+        && validNewProductData(request.resource.data))
+        || (
+          hasProductPermission("editProduct")
+          && validNewProductData(request.resource.data)
+          && request.resource.data.keys().hasOnly([
+            "name", "quantities", "price", "description", "isBestSeller", "gender",
+            "category", "image", "fileName", "createdAt", "vec", "vecVersion",
+            "vecUpdatedAt", "stockQuantity", "inStock"
+          ])
+        );
+
+      allow update: if (isSuperAdmin()
+        && request.resource.data.stockQuantity is number
+        && request.resource.data.stockQuantity >= 0
+        && request.resource.data.inStock is bool
+        && request.resource.data.inStock == (request.resource.data.stockQuantity > 0))
+        || (
+          hasProductPermission("editProduct")
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            "name", "quantities", "price", "description", "isBestSeller", "gender",
+            "category", "image", "fileName", "vec", "vecVersion", "vecUpdatedAt", "updatedAt"
+          ])
+        )
+        || (
+          (isSuperAdmin() || isShopAdmin())
+          && validProductStockUpdate(productId)
+        );
+
+      allow delete: if isSuperAdmin();
+    }
+
+    match /orders/{orderId} {
+      allow create: if signedIn()
+        && (!("orderMethod" in request.resource.data) || request.resource.data.orderMethod != "pos");
+      allow create: if request.resource.data.get("userId", "") == "guest"
+        && request.resource.data.get("orderMethod", "") != "pos";
+      allow create: if validPosOrderForShop(
+          request.resource.data,
+          request.resource.data.shopId
+        )
+        && isActiveShop(request.resource.data.shopId)
+        && (isSuperAdmin()
+          || (isShopAdmin() && request.resource.data.shopId == currentShopId()));
+
+      allow get: if isSuperAdmin()
+        || (signedIn() && resource.data.get("userId", "") == request.auth.uid)
+        || (
+          isShopAdmin()
+          && resource.data.get("orderMethod", "") == "pos"
+          && resource.data.shopId == currentShopId()
+        )
+        || (
+          hasShopPermission("orders")
+          && resource.data.get("orderMethod", "website") != "pos"
+        );
+      allow list: if isSuperAdmin()
+        || (signedIn() && resource.data.get("userId", "") == request.auth.uid)
+        || (
+          isShopAdmin()
+          && resource.data.get("orderMethod", "") == "pos"
+          && resource.data.shopId == currentShopId()
+        )
+        || (
+          hasShopPermission("orders")
+          && resource.data.get("orderMethod", "website") != "pos"
+        );
+
+      allow update: if isSuperAdmin()
+        || (
+          isShopAdmin()
+          && resource.data.get("orderMethod", "") == "pos"
+          && resource.data.shopId == currentShopId()
+          && request.resource.data.shopId == currentShopId()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["reviewLinkIncluded"])
+          && request.resource.data.reviewLinkIncluded == true
+        )
+        || validShopWebOrderUpdate();
+      allow delete: if isSuperAdmin();
+    }
+
+    match /pos_customers/{customerId} {
+      function validCustomerData(data, shopId) {
+        return data.keys().hasOnly([
+            "shopId", "shopName", "name", "phone", "notes", "createdBy", "createdAt", "updatedAt"
+          ])
+          && data.keys().hasAll([
+            "shopId", "shopName", "name", "phone", "createdBy", "createdAt", "updatedAt"
+          ])
+          && data.shopId == shopId
+          && isActiveShop(shopId)
+          && data.shopName is string
+          && data.shopName == get(shopPath(shopId)).data.name
+          && data.name is string
+          && data.name.size() > 0
+          && data.name.size() <= 120
+          && data.phone is string
+          && data.phone.matches("^0[17][0-9]{8}$")
+          && customerId == shopId + "__" + data.phone
+          && (!("notes" in data) || (data.notes is string && data.notes.size() <= 500))
+          && data.createdBy is string
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get, list: if isSuperAdmin()
+        || (isShopAdmin() && resource.data.shopId == currentShopId());
+      allow create: if (
+          isSuperAdmin()
+          || (isShopAdmin() && request.resource.data.shopId == currentShopId())
+        )
+        && validCustomerData(request.resource.data, request.resource.data.shopId)
+        && request.resource.data.createdBy == request.auth.uid;
+      allow update: if (
+          isSuperAdmin()
+          || (isShopAdmin() && resource.data.shopId == currentShopId())
+        )
+        && request.resource.data.shopId == resource.data.shopId
+        && request.resource.data.phone == resource.data.phone
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["name", "notes", "updatedAt"])
+        && validCustomerData(request.resource.data, resource.data.shopId);
+      allow delete: if false;
+    }
+
+    match /shop_stock/{stockId} {
+      function canReadStock() {
+        return isSuperAdmin()
+          || (isShopAdmin()
+            && (stockId.matches("^" + currentShopId() + "__.+$")
+              || hasProductPermission("editStock")));
+      }
+
+      function canListStock() {
+        return isSuperAdmin()
+          || hasProductPermission("editStock")
+          || (isShopAdmin() && resource.data.shopId == currentShopId());
+      }
+
+      function validStockOperation(shopId, productId, previousQty) {
+        let data = request.resource.data;
+        return (
+            data.lastOperationType == "sale"
+            && (isSuperAdmin() || (isShopAdmin() && currentShopId() == shopId))
+            && previousQty > data.quantity
+            && posOrderAfterContains(
+              data.lastOperationId, shopId, productId, previousQty - data.quantity
+            )
+          )
+          || (
+            data.lastOperationType == "adjustment"
+            && canEditStockFor(shopId)
+            && adjustmentMovementAfterMatches(
+              data.lastOperationId, shopId, productId, previousQty, data.quantity
+            )
+          )
+          || (
+            data.lastOperationType in ["transfer_out", "transfer_in"]
+            && (isSuperAdmin() || (isShopAdmin() && hasProductPermission("editStock")))
+            && transferAfterMatchesStock(
+              data.lastOperationId, shopId, productId, previousQty, data.quantity, data.lastOperationType
+            )
+          )
+          || (
+            data.lastOperationType == "migration"
+            && isSuperAdmin()
+            && previousQty == 0
+          );
+      }
+
+      allow get: if canReadStock();
+      allow list: if canListStock();
+      allow create: if request.resource.data.shopId is string
+        && request.resource.data.productId is string
+        && validStockRecord(stockId, request.resource.data.shopId, request.resource.data.productId, 0)
+        && isActiveShop(request.resource.data.shopId)
+        && validStockOperation(request.resource.data.shopId, request.resource.data.productId, 0);
+      allow update: if resource.data.shopId is string
+        && resource.data.productId is string
+        && request.resource.data.shopId == resource.data.shopId
+        && request.resource.data.productId == resource.data.productId
+        && validStockRecord(stockId, resource.data.shopId, resource.data.productId, resource.data.quantity)
+        && isActiveShop(resource.data.shopId)
+        && validStockOperation(
+          resource.data.shopId, resource.data.productId, resource.data.quantity
+        );
+      allow delete: if false;
+    }
+
+    match /stock_movements/{movementId} {
+      allow get, list: if isSuperAdmin()
+        || (
+          isShopAdmin()
+          && resource.data.shopId == currentShopId()
+          && (hasProductPermission("editStock") || hasShopPermission("dashboard"))
+        );
+      allow create: if validMovementCreate(movementId, request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /stock_transfers/{transferId} {
+      allow get, list: if isSuperAdmin()
+        || (
+          isShopAdmin()
+          && hasProductPermission("editStock")
+          && (resource.data.fromShopId == currentShopId()
+            || resource.data.toShopId == currentShopId())
+        );
+      allow create: if validTransferRecord(transferId, request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /offers/{offerId} {
+      allow read: if true;
+      allow create, update, delete: if isSuperAdmin() || hasShopPermission("offers");
+    }
+
+    match /newsletter_emails/{emailId} {
+      allow create, update: if request.resource.data.keys().hasOnly([
+          "email", "emailNormalized", "subscribedAt", "source", "status"
+        ])
+        && request.resource.data.email is string
+        && request.resource.data.emailNormalized is string
+        && request.resource.data.subscribedAt is timestamp
+        && request.resource.data.source is string
+        && request.resource.data.status == "subscribed"
+        && request.resource.data.email.size() <= 254
+        && request.resource.data.emailNormalized.size() <= 254
+        && request.resource.data.email.matches(".+@.+\\..+")
+        && request.resource.data.emailNormalized.matches(".+@.+\\..+")
+        && emailId == request.resource.data.emailNormalized;
+      allow read, delete: if isSuperAdmin();
+    }
+  }
+}

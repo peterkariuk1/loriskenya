@@ -2,7 +2,7 @@ import { useState, useRef, useEffect } from "react";
 import "../styles/upload.css";
 import { FiPlus, FiCheckCircle } from "react-icons/fi";
 import { BiImageAdd } from "react-icons/bi";
-import { MdOutlineInventory2, MdOutlineSell } from "react-icons/md";
+import { MdOutlineSell } from "react-icons/md";
 import { BsGenderAmbiguous } from "react-icons/bs";
 import { TbCategory } from "react-icons/tb";
 import { db } from "../../firebase/firebaseConfig";
@@ -27,8 +27,6 @@ const UploadProducts = () => {
     quantities: "",
     price: "",
     description: "",
-    inStock: true,
-    stockQuantity: 0,
     isBestSeller: false,
     gender: "unisex",
     category: "",
@@ -238,7 +236,7 @@ const UploadProducts = () => {
         quantities: formData.quantities.split(' ').filter(Boolean),
         price: parseFloat(formData.price),
         description: formData.description,
-        inStock: formData.inStock,
+        inStock: false,
         stockQuantity: 0,
         isBestSeller: formData.isBestSeller,
         gender: formData.gender,
@@ -286,7 +284,6 @@ const UploadProducts = () => {
       quantities: "",
       price: "",
       description: "",
-      inStock: true,
       isBestSeller: false,
       gender: "unisex",
       category: ""
@@ -432,29 +429,8 @@ const UploadProducts = () => {
             <div className="form-section">
               <h3>Product Attributes</h3>
               
-              <div className="attribute-section">
-                <div className="attribute-header">
-                  <MdOutlineInventory2 className="attribute-icon" />
-                  <label>Availability</label>
-                </div>
-                <div className="radio-group">
-                  <div 
-                    className={`radio-button ${formData.inStock ? 'active' : ''}`}
-                    onClick={() => handleRadioChange('inStock', true)}
-                  >
-                    <div className="radio-dot"></div>
-                    <span>In Stock</span>
-                  </div>
-                  <div 
-                    className={`radio-button ${!formData.inStock ? 'active' : ''}`}
-                    onClick={() => handleRadioChange('inStock', false)}
-                  >
-                    <div className="radio-dot"></div>
-                    <span>Out of Stock</span>
-                  </div>
-                </div>
-              </div>
-              
+              <p className="input-help">New products start with zero stock. Add stock from the Products list.</p>
+
               <div className="attribute-section">
                 <div className="attribute-header">
                   <MdOutlineSell className="attribute-icon" />

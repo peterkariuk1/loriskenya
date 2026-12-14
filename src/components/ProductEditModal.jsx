@@ -31,7 +31,6 @@ const toForm = (product) => ({
   gender: product.gender || "unisex",
   price: product.price === undefined || product.price === null ? "" : String(product.price),
   quantities: Array.isArray(product.quantities) ? product.quantities.join(" ") : String(product.quantities || ""),
-  inStock: product.inStock !== false,
   isBestSeller: Boolean(product.isBestSeller),
   description: product.description || "",
 });
@@ -99,7 +98,6 @@ const ProductEditModal = ({ product, onClose, onSaved }) => {
         gender: form.gender,
         price: Number(form.price.trim()),
         quantities: form.quantities.split(/\s+/).filter(Boolean),
-        inStock: form.inStock,
         isBestSeller: form.isBestSeller,
         description: form.description,
       };
@@ -175,11 +173,6 @@ const ProductEditModal = ({ product, onClose, onSaved }) => {
           <label>Sizes
             <input name="quantities" value={form.quantities} onChange={handleChange} placeholder="e.g. 50ml 100ml" />
             <small>Separate sizes with spaces.</small>
-          </label>
-
-          <label className="product-edit-check">
-            <input type="checkbox" name="inStock" checked={form.inStock} onChange={handleChange} />
-            In stock
           </label>
 
           <label className="product-edit-check">

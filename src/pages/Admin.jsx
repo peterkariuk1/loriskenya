@@ -6,7 +6,7 @@ import { signOut } from "firebase/auth";
 import {
   FiMenu, FiX, FiHome, FiShoppingBag, FiUsers, FiPackage,
   FiLogOut, FiChevronLeft, FiChevronRight,
-  FiList, FiLoader, FiTag, FiSettings, FiLock
+  FiList, FiLoader, FiTag, FiSettings, FiLock, FiDatabase
 } from "react-icons/fi";
 import logoImage from "../assets/lorislogo.png";
 import AdminOrders from "../components/AdminOrders";
@@ -18,6 +18,7 @@ import AllSales from "../components/AllSales";
 import AdminOffers from "../components/AdminOffers";
 import Dashboard from "../components/Dashboard";
 import Shops from "../components/Shops.jsx";
+import InitializeShopStock from "../components/InitializeShopStock.jsx";
 import { useAdminAuth } from "../context/adminAuth.js";
 import { canAccessPage, isShopAdmin, isSuperAdmin } from "../utils/adminAccess.js";
 
@@ -111,6 +112,8 @@ const Admin = () => {
         return <Customers />;
       case "shops":
         return <Shops />;
+      case "stock-initialization":
+        return <InitializeShopStock actor={{ firebaseUser, profile, shop }} />;
       default:
         return <Dashboard onNavigateToTab={handleTabChange} />;
     }
@@ -175,12 +178,20 @@ const Admin = () => {
                 </button>
               </li>
               {isSuperAdmin(profile) && (
-                <li className={activeTab === "shops" ? "active" : ""}>
-                  <button onClick={() => handleTabChange("shops")}>
-                    <FiSettings size={18} />
-                    <span>Shops</span>
-                  </button>
-                </li>
+                <>
+                  <li className={activeTab === "shops" ? "active" : ""}>
+                    <button onClick={() => handleTabChange("shops")}>
+                      <FiSettings size={18} />
+                      <span>Shops</span>
+                    </button>
+                  </li>
+                  <li className={activeTab === "stock-initialization" ? "active" : ""}>
+                    <button onClick={() => handleTabChange("stock-initialization")}>
+                      <FiDatabase size={18} />
+                      <span>Initialize Stock</span>
+                    </button>
+                  </li>
+                </>
               )}
               <li className={`${activeTab === "orders" ? "active" : ""} ${isLocked("orders") ? "locked" : ""}`}>
                 <button onClick={() => handleTabChange("orders")} aria-label={`Orders${isLocked("orders") ? " (locked)" : ""}`}>

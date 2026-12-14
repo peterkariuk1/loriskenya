@@ -12,6 +12,9 @@ import {
 import { auth, db } from "../../firebase/firebaseConfig.js";
 import { isSuperAdmin } from "../utils/adminAccess.js";
 import { planShopStockInitialization } from "../utils/shopStockInitialization.js";
+import { buildStockChangeSummary } from "../utils/stockConfirmation.js";
+import { getProductImage } from "../utils/productImage.js";
+import StockConfirmDialog from "./StockConfirmDialog.jsx";
 import "../styles/stockTools.css";
 
 const isValidStockQuantity = (value) => (
@@ -29,7 +32,7 @@ function InitializeShopStock({ actor }) {
   const [preview, setPreview] = useState(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [runError, setRunError] = useState("");
-  const [confirmed, setConfirmed] = useState(false);
+  const [confirmation, setConfirmation] = useState(null);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState(null);
   const [result, setResult] = useState(null);
@@ -96,7 +99,7 @@ function InitializeShopStock({ actor }) {
       });
       await batch.commit();
       setPreview(null);
-      setConfirmed(false);
+      setConfirmation(null);
       await loadShops();
     } catch (error) {
       setShopError(`Could not set the main shop (${error.code || "unknown error"}).`);
@@ -111,7 +114,7 @@ function InitializeShopStock({ actor }) {
     setPreview(null);
     setResult(null);
     setProgress(null);
-    setConfirmed(false);
+    setConfirmation(null);
     try {
       if (!isSuperAdmin(actor?.profile)) {
         throw new Error("The current profile is not authorized as a super admin.");
@@ -155,7 +158,6 @@ function InitializeShopStock({ actor }) {
       || !preview
       || !selectedShop
       || selectedShop.isMain !== true
-      || confirmed !== true
     ) {
       return;
     }
@@ -275,7 +277,7 @@ function InitializeShopStock({ actor }) {
         }];
       });
 
-      setResult({
+      const completedResult = {
         createdProducts,
         createdUnits,
         skippedProducts: preview.plan.skips.length,
@@ -284,9 +286,12 @@ function InitializeShopStock({ actor }) {
         invalidStockRows,
         verifiedProducts: verifiedProducts.length,
         stockDocuments: allStockSnapshot.size,
-      });
+      };
+      setResult(completedResult);
+      return `Initialized ${createdProducts} products (${createdUnits.toLocaleString()} units). Failed batches: ${failedBatches.length}.`;
     } catch (error) {
       setRunError(`Initialization stopped during verification (${error.code || error.message || "unknown error"}).`);
+      throw error;
     } finally {
       runningRef.current = false;
       setRunning(false);
@@ -321,7 +326,7 @@ function InitializeShopStock({ actor }) {
               onChange={(event) => {
                 setSelectedShopId(event.target.value);
                 setPreview(null);
-                setConfirmed(false);
+                setConfirmation(null);
               }}
               disabled={running}
             >
@@ -394,22 +399,36 @@ function InitializeShopStock({ actor }) {
                 </details>
               )}
 
-              <label className="stock-tool-confirm">
-                <input
-                  type="checkbox"
-                  checked={confirmed}
-                  onChange={(event) => setConfirmed(event.target.checked)}
-                  disabled={running}
-                />
-                <span>I have paused POS sales at all shops and reviewed this migration preview.</span>
-              </label>
               <button
                 type="button"
                 className="stock-tool-button stock-tool-danger"
-                onClick={runInitialization}
-                disabled={!confirmed || running}
+                onClick={() => {
+                  setConfirmation(buildStockChangeSummary({
+                    type: "initialize",
+                    title: `Initialize stock for ${preview.plan.creates.length} products at ${selectedShop.name}`,
+                    changes: preview.plan.creates.map((item) => ({
+                      productId: item.productId,
+                      productName: item.productName,
+                      productImage: getProductImage(
+                        preview.products.find((product) => product.id === item.productId) || {},
+                      ),
+                      shopName: selectedShop.name,
+                      before: 0,
+                      after: item.quantity,
+                    })),
+                    note: "Pause POS sales at all shops and review this migration preview. Public product totals remain unchanged.",
+                    actorName: actor?.firebaseUser?.displayName
+                      || actor?.profile?.name
+                      || actor?.profile?.email
+                      || auth.currentUser?.email
+                      || "Super admin",
+                    requiresAcknowledgement: true,
+                    acknowledgementLabel: "I have paused POS sales at all shops and reviewed this migration preview.",
+                  }));
+                }}
+                disabled={running || preview.plan.creates.length === 0}
               >
-                {running ? "Initializing…" : "Confirm and initialize stock"}
+                {running ? "Initializing…" : "Review and initialize stock"}
               </button>
             </div>
           )}
@@ -454,6 +473,17 @@ function InitializeShopStock({ actor }) {
             </div>
           )}
         </section>
+      )}
+      {confirmation && (
+        <StockConfirmDialog
+          summary={confirmation}
+          onCancel={() => setConfirmation(null)}
+          onRetry={() => {
+            setConfirmation(null);
+            loadPreview();
+          }}
+          onConfirm={runInitialization}
+        />
       )}
     </section>
   );

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   collection,
   doc,
@@ -13,6 +13,8 @@ import {
 import { auth, db } from "../../firebase/firebaseConfig.js";
 import { canTransferStock, isSuperAdmin } from "../utils/adminAccess.js";
 import { getStockTransferValidationError } from "../utils/stockTransfer.js";
+import { buildStockChangeSummary } from "../utils/stockConfirmation.js";
+import StockConfirmDialog from "./StockConfirmDialog.jsx";
 
 const isValidQuantity = (value) => (
   typeof value === "number"
@@ -38,6 +40,9 @@ function StockTransferPanel({ product, actor }) {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
+  const [confirmation, setConfirmation] = useState(null);
+  const [stockRefresh, setStockRefresh] = useState(0);
+  const transferOperationRef = useRef(null);
 
   const sourceOptions = useMemo(
     () => shops.filter((shop) => shop.active === true),
@@ -130,7 +135,7 @@ function StockTransferPanel({ product, actor }) {
       });
 
     return () => { active = false; };
-  }, [canTransfer, destinationShopId, product?.id, sourceShopId]);
+  }, [canTransfer, destinationShopId, product?.id, sourceShopId, stockRefresh]);
 
   const validateTransfer = () => {
     if (!sourceShop || !destinationShop) return "Choose an active source and destination shop.";
@@ -153,13 +158,34 @@ function StockTransferPanel({ product, actor }) {
       return;
     }
     setError("");
-    setReview({
+    const nextReview = {
       quantity: amount,
       fromBefore: sourceQuantity,
       fromAfter: sourceQuantity - amount,
       toBefore: destinationQuantity,
       toAfter: destinationQuantity + amount,
-    });
+    };
+    transferOperationRef.current = {
+      transferRef: doc(collection(db, "stock_transfers")),
+      sourceMovementRef: doc(collection(db, "stock_movements")),
+      destinationMovementRef: doc(collection(db, "stock_movements")),
+    };
+    setReview(nextReview);
+    setConfirmation(buildStockChangeSummary({
+      type: "transfer",
+      product,
+      sourceShop,
+      destinationShop,
+      quantity: nextReview.quantity,
+      before: nextReview.fromBefore,
+      after: nextReview.toBefore,
+      note,
+      actorName: actor?.firebaseUser?.displayName
+        || actor?.profile?.name
+        || actor?.profile?.email
+        || auth.currentUser?.email
+        || "Admin",
+    }));
   };
 
   const handleConfirm = async () => {
@@ -179,9 +205,10 @@ function StockTransferPanel({ product, actor }) {
     setError("");
     setMessage("");
     try {
-      const transferRef = doc(collection(db, "stock_transfers"));
-      const sourceMovementRef = doc(collection(db, "stock_movements"));
-      const destinationMovementRef = doc(collection(db, "stock_movements"));
+      const { transferRef, sourceMovementRef, destinationMovementRef } = transferOperationRef.current || {};
+      if (!transferRef || !sourceMovementRef || !destinationMovementRef) {
+        throw new Error("The stock confirmation has expired. Review the transfer again.");
+      }
       const sourceRef = doc(db, "shop_stock", `${sourceShop.id}__${product.id}`);
       const destinationRef = doc(db, "shop_stock", `${destinationShop.id}__${product.id}`);
       const actorName = actor?.firebaseUser?.displayName
@@ -191,7 +218,7 @@ function StockTransferPanel({ product, actor }) {
         || uid;
       const movementNote = note.trim() || `Transfer to ${destinationShop.name}`;
 
-      await runTransaction(db, async (transaction) => {
+      const result = await runTransaction(db, async (transaction) => {
         const [sourceSnapshot, destinationSnapshot] = await Promise.all([
           transaction.get(sourceRef),
           transaction.get(destinationRef),
@@ -204,6 +231,9 @@ function StockTransferPanel({ product, actor }) {
         const toBefore = destinationSnapshot.exists() ? destinationSnapshot.data().quantity : 0;
         if (!isValidQuantity(fromBefore) || !isValidQuantity(toBefore)) {
           throw new Error("A shop stock record has an invalid quantity.");
+        }
+        if (fromBefore !== review.fromBefore || toBefore !== review.toBefore) {
+          throw new Error("Shop stock changed after review. Reload the quantities and review the transfer again.");
         }
         if (review.quantity > fromBefore) {
           throw new Error("Source stock changed. Reload the product and enter a new quantity.");
@@ -283,17 +313,17 @@ function StockTransferPanel({ product, actor }) {
           createdAt: timestamp,
           operationId: transferRef.id,
         });
+        return { fromAfter, toAfter };
       });
 
-      setSourceQuantity(review.fromAfter);
-      setDestinationQuantity(review.toAfter);
+      setSourceQuantity(result.fromAfter);
+      setDestinationQuantity(result.toAfter);
       setSourceHasDocument(true);
       setQuantity("");
       setNote("");
       setReview(null);
       setMessage(`Transferred ${review.quantity} units from ${sourceShop.name} to ${destinationShop.name}.`);
-    } catch (transferError) {
-      setError(`Transfer failed (${transferError.code || transferError.message || "unknown error"}). No partial changes were saved.`);
+      return `Transferred ${review.quantity} units from ${sourceShop.name} to ${destinationShop.name}.`;
     } finally {
       setSaving(false);
     }
@@ -403,33 +433,33 @@ function StockTransferPanel({ product, actor }) {
                 />
               </label>
             </div>
-            {!review ? (
-              <button
-                type="submit"
-                className="stock-tool-button"
-                disabled={saving || stockLoading || !sourceHasDocument || sourceQuantity <= 0 || !destinationShop}
-                title={disabledReason}
-              >
-                Review transfer
-              </button>
-            ) : (
-              <div className="stock-transfer-confirm">
-                <p>
-                  Confirm {review.quantity} units: {sourceShop?.name} {review.fromBefore} → {review.fromAfter};
-                  {" "}{destinationShop?.name} {review.toBefore} → {review.toAfter}.
-                </p>
-                <div>
-                  <button type="button" className="stock-tool-button stock-tool-secondary" onClick={() => setReview(null)} disabled={saving}>
-                    Back
-                  </button>
-                  <button type="button" className="stock-tool-button" onClick={handleConfirm} disabled={saving}>
-                    {saving ? "Transferring…" : "Confirm transfer"}
-                  </button>
-                </div>
-              </div>
-            )}
+            <button
+              type="submit"
+              className="stock-tool-button"
+              disabled={saving || stockLoading || !sourceHasDocument || sourceQuantity <= 0 || !destinationShop}
+              title={disabledReason}
+            >
+              Review transfer
+            </button>
           </form>
         </>
+      )}
+      {confirmation && (
+        <StockConfirmDialog
+          summary={confirmation}
+          onCancel={() => {
+            setConfirmation(null);
+            setReview(null);
+            transferOperationRef.current = null;
+          }}
+          onRetry={() => {
+            setConfirmation(null);
+            setReview(null);
+            transferOperationRef.current = null;
+            setStockRefresh((current) => current + 1);
+          }}
+          onConfirm={handleConfirm}
+        />
       )}
     </section>
   );

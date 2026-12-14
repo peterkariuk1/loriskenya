@@ -44,6 +44,8 @@ import "../styles/offerCards.css";
 import { REVIEW_URL } from "../utils/reviewConfig.js";
 import { shouldIncludeReviewLink } from "../utils/reviewLink.js";
 import RequestState from "./RequestState.js";
+import StockConfirmDialog from "./StockConfirmDialog.jsx";
+import { buildStockChangeSummary } from "../utils/stockConfirmation.js";
 import "../styles/sales.css";
 
 const paymentMethods = [
@@ -82,11 +84,13 @@ function Sales({ actor }) {
   const [paymentMethod, setPaymentMethod] = useState("cash");
   const [whatsappReceipt, setWhatsappReceipt] = useState(true);
   const [processing, setProcessing] = useState(false);
+  const [stockConfirmation, setStockConfirmation] = useState(null);
   const [dataLoading, setDataLoading] = useState(true);
   const [dataError, setDataError] = useState(null);
   const [message, setMessage] = useState(null);
   const [lastSale, setLastSale] = useState(null);
   const salesPageRef = useRef(null);
+  const saleOperationRef = useRef(null);
   const superAdmin = isSuperAdmin(actor?.profile);
   const inventoryActor = useMemo(() => ({
     profile: actor?.profile,
@@ -299,7 +303,7 @@ function Sales({ actor }) {
     }
   };
 
-  const completeSale = async () => {
+  const openSaleConfirmation = () => {
     if (!cart.length || processing) return;
     if (discountError) {
       setMessage({ type: "error", text: discountError });
@@ -313,20 +317,60 @@ function Sales({ actor }) {
       setMessage({ type: "error", text: "Use exactly 10 digits starting with 07 or 01. Other formats are not accepted." });
       return;
     }
+    const shop = shops.find((item) => item.id === selectedShopId) || actor?.shop;
+    if (!selectedShopId || !shop) {
+      setMessage({ type: "error", text: "Choose an active shop before completing a sale." });
+      return;
+    }
+    const saleRef = doc(collection(db, "orders"));
+    const productIds = [...new Set(cart.map((item) => item.id))];
+    saleOperationRef.current = {
+      saleRef,
+      receiptNumber: `POS-${Date.now()}`,
+      movementRefs: new Map(productIds.map((id) => [id, doc(collection(db, "stock_movements"))])),
+    };
+    const changes = [...unitsByProduct(pricing).values()].map((entry) => {
+      const currentQuantity = stockRows.find((row) => row.productId === entry.productId
+        && row.shopId === selectedShopId)?.quantity || 0;
+      const product = productsById.get(entry.productId);
+      return {
+        productId: entry.productId,
+        productName: entry.name,
+        productImage: product?.image || product?.imageUrl || product?.img || "",
+        shopName: shop.name || "Unnamed shop",
+        before: currentQuantity,
+        after: currentQuantity - entry.quantity,
+      };
+    });
+    setStockConfirmation(buildStockChangeSummary({
+      type: "sale",
+      title: `Complete POS sale at ${shop.name || "Unnamed shop"}`,
+      changes,
+      note: "POS sale",
+      actorName: actor?.firebaseUser?.displayName
+        || actor?.profile?.name
+        || actor?.profile?.email
+        || auth.currentUser?.email
+        || "Cashier",
+    }));
+  };
+
+  const completeSale = async () => {
+    if (!cart.length || processing) return;
     const normalizedPhone = normalizeKenyanPhone(phone, { allowInternational: false });
     const cashierId = auth.currentUser?.uid;
     if (!cashierId) {
-      setMessage({ type: "error", text: "Your sign-in session could not be verified. Sign in again." });
-      return;
+      throw new Error("Your sign-in session could not be verified. Sign in again.");
     }
     setProcessing(true);
     setMessage(null);
     try {
-      const receiptNumber = `POS-${Date.now()}`;
+      const operation = saleOperationRef.current;
+      if (!operation) throw new Error("The stock confirmation has expired. Review the sale again.");
+      const { saleRef, receiptNumber, movementRefs } = operation;
       // Re-check offers so one that was just paused, edited or ended is not applied.
       invalidateOffers();
       const freshOffers = await loadOffers();
-      const saleRef = doc(collection(db, "orders"));
       const productIds = [...new Set(cart.map((item) => item.id))];
       const selectedShop = shops.find((shop) => shop.id === selectedShopId) || actor?.shop;
       if (!selectedShopId || !selectedShop) throw new Error("Choose an active shop before completing a sale.");
@@ -334,10 +378,6 @@ function Sales({ actor }) {
       const stockRefs = new Map(productIds.map((id) => [
         id,
         doc(db, "shop_stock", `${selectedShopId}__${id}`),
-      ]));
-      const movementRefs = new Map(productIds.map((id) => [
-        id,
-        doc(collection(db, "stock_movements")),
       ]));
 
       // One transaction: re-read products, re-price, check stock for every unit handed over
@@ -360,6 +400,15 @@ function Sales({ actor }) {
             ? [{ id: snapshot.id, ...snapshot.data() }]
             : []
         ));
+        const reviewedQuantities = new Map(
+          (stockConfirmation?.changes || []).map((change) => [change.productId, change.before]),
+        );
+        for (const productId of productIds) {
+          const currentQuantity = freshStockRows.find((stock) => stock.productId === productId)?.quantity || 0;
+          if (reviewedQuantities.get(productId) !== currentQuantity) {
+            throw new Error("Shop stock changed after review. Reload POS data and review the sale again.");
+          }
+        }
         const freshInventory = buildInventoryViewProducts([...freshProducts.values()], freshStockRows, {
           actor: inventoryActor,
           selectedShopId,
@@ -468,11 +517,13 @@ function Sales({ actor }) {
         salesPageRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
       });
       await loadData(selectedShopId);
+      return `${sale.receiptNumber} completed successfully. Shop stock was refreshed.`;
     } catch (error) {
       console.error("Unable to complete POS sale:", error);
       setMessage({ type: "error", text: error.message || "Sale could not be completed." });
       // Show the latest prices and stock so the cashier can review and retry.
-      loadData(selectedShopId);
+      await loadData(selectedShopId);
+      throw error;
     } finally {
       setProcessing(false);
     }
@@ -634,9 +685,24 @@ function Sales({ actor }) {
           </label>
           {discountError && <small id="pos-discount-error" className="discount-error" role="alert">{discountError}</small>}
           <div className="sale-total"><span>Subtotal</span><strong>{formatPrice(subtotal)}</strong><span>Payable</span><strong>{formatPrice(total)}</strong></div>
-          <button type="button" className="complete-sale-button" disabled={!cart.length || processing || Boolean(discountError) || stockIssues.length > 0} onClick={completeSale}>{processing ? "Completing..." : "Complete Sale"}</button>
+          <button type="button" className="complete-sale-button" disabled={!cart.length || processing || Boolean(discountError) || stockIssues.length > 0} onClick={openSaleConfirmation}>{processing ? "Completing..." : "Complete Sale"}</button>
         </aside>
       </div>
+      {stockConfirmation && (
+        <StockConfirmDialog
+          summary={stockConfirmation}
+          onCancel={() => {
+            setStockConfirmation(null);
+            saleOperationRef.current = null;
+          }}
+          onRetry={() => {
+            setStockConfirmation(null);
+            saleOperationRef.current = null;
+            loadData(selectedShopId);
+          }}
+          onConfirm={completeSale}
+        />
+      )}
     </div>
   );
 }

@@ -27,6 +27,8 @@ import { getProductPrintFilename, renderProductPrintHtml } from '../utils/produc
 import { printHtmlInIframe } from '../utils/printHtmlInIframe.js';
 import StockTransferPanel from './StockTransferPanel.jsx';
 import RequestState from './RequestState.js';
+import StockConfirmDialog from './StockConfirmDialog.jsx';
+import { buildStockChangeSummary } from '../utils/stockConfirmation.js';
 
 const movementDate = (value) => {
   if (!value) return new Date(0);
@@ -74,6 +76,7 @@ function UpdateProducts({ onAddProduct, actor }) {
   const [movementError, setMovementError] = useState('');
   const [movementSaveError, setMovementSaveError] = useState('');
   const [movementSaving, setMovementSaving] = useState(false);
+  const [stockConfirmation, setStockConfirmation] = useState(null);
   const [movementCursor, setMovementCursor] = useState(null);
   const [movementHasMore, setMovementHasMore] = useState(false);
   const [printDialogOpen, setPrintDialogOpen] = useState(false);
@@ -88,6 +91,7 @@ function UpdateProducts({ onAddProduct, actor }) {
   const [printEmptyMessage, setPrintEmptyMessage] = useState('');
   const printStockCache = useRef(new Map());
   const printPreviewRequest = useRef(0);
+  const stockOperationRef = useRef(null);
 
   const filteredMovements = useMemo(() => movements.filter((movement) => (
     (movementFilter === 'all' || movement.type === movementFilter)
@@ -451,7 +455,7 @@ function UpdateProducts({ onAddProduct, actor }) {
     setSelectedProductId(null);
   };
 
-  const handleStockAdjustment = async (event) => {
+  const handleStockAdjustment = (event) => {
     event.preventDefault();
     const amount = Number(stockForm.amount);
     if (!Number.isSafeInteger(amount) || amount <= 0) {
@@ -464,8 +468,32 @@ function UpdateProducts({ onAddProduct, actor }) {
       return;
     }
 
-    const change = stockForm.type === 'Restock/Add' ? amount : -amount;
+    const currentQuantity = stockRows.find((row) => row.productId === selectedProduct.id
+      && row.shopId === activeAdjustmentShopId)?.quantity || 0;
+    const shop = inventoryShops.find((item) => item.id === activeAdjustmentShopId) || actor?.shop;
+    const confirmation = buildStockChangeSummary({
+      type: stockForm.type === 'Restock/Add' ? 'add' : 'remove',
+      product: selectedProduct,
+      shop,
+      quantity: amount,
+      before: currentQuantity,
+      note: stockForm.note,
+      actorName: actor?.firebaseUser?.displayName
+        || actor?.profile?.name
+        || actor?.profile?.email
+        || auth.currentUser?.email
+        || 'Admin',
+    });
+    stockOperationRef.current = doc(collection(db, 'stock_movements'));
+    setStockConfirmation(confirmation);
+  };
 
+  const performStockAdjustment = async () => {
+    const amount = Number(stockForm.amount);
+    if (!selectedProduct || !activeAdjustmentShopId) {
+      throw new Error('The product or shop selection is no longer available.');
+    }
+    const change = stockForm.type === 'Restock/Add' ? amount : -amount;
     setMovementSaving(true);
     setMovementSaveError('');
     try {
@@ -473,7 +501,8 @@ function UpdateProducts({ onAddProduct, actor }) {
       if (!uid) throw new Error('Your sign-in session could not be verified.');
       const productRef = doc(db, 'products', selectedProduct.id);
       const stockRef = doc(db, 'shop_stock', `${activeAdjustmentShopId}__${selectedProduct.id}`);
-      const movementRef = doc(collection(db, 'stock_movements'));
+      const movementRef = stockOperationRef.current;
+      if (!movementRef) throw new Error('The stock confirmation has expired. Review the change again.');
       const shopName = inventoryShops.find((shop) => shop.id === activeAdjustmentShopId)?.name
         || actor?.shop?.name
         || 'Unknown shop';
@@ -487,6 +516,9 @@ function UpdateProducts({ onAddProduct, actor }) {
         const previousQty = stockSnapshot.exists() ? Number(stockSnapshot.data().quantity) : 0;
         if (!Number.isSafeInteger(previousQty) || previousQty < 0) {
           throw new Error('The shop stock record has an invalid quantity.');
+        }
+        if (previousQty !== stockConfirmation?.changes[0]?.before) {
+          throw new Error('Shop stock changed after review. Reload the product and review the adjustment again.');
         }
         const newQty = previousQty + change;
         if (newQty < 0) throw new Error('The removal cannot exceed this shop’s quantity.');
@@ -562,8 +594,7 @@ function UpdateProducts({ onAddProduct, actor }) {
         createdAt: new Date(),
       }, ...current]);
       setStockForm({ type: 'Restock/Add', amount: '', note: '' });
-    } catch (error) {
-      setMovementSaveError(`Stock update failed (${error.code || 'unknown-error'}). No changes were saved.`);
+      return `Updated ${selectedProduct.name} at ${shopName}: ${result.previousQty} → ${result.newQty} units.`;
     } finally {
       setMovementSaving(false);
     }
@@ -881,6 +912,23 @@ function UpdateProducts({ onAddProduct, actor }) {
             </div>
           </div>
         </div>
+      )}
+
+      {stockConfirmation && (
+        <StockConfirmDialog
+          summary={stockConfirmation}
+          onCancel={() => {
+            setStockConfirmation(null);
+            stockOperationRef.current = null;
+          }}
+          onRetry={() => {
+            setStockConfirmation(null);
+            stockOperationRef.current = null;
+            setLoadAttempt((attempt) => attempt + 1);
+            if (selectedProduct) loadMovements(selectedProduct);
+          }}
+          onConfirm={performStockAdjustment}
+        />
       )}
 
       {printDialogOpen && (

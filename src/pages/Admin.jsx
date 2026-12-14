@@ -19,6 +19,7 @@ import AdminOffers from "../components/AdminOffers";
 import Dashboard from "../components/Dashboard";
 import Shops from "../components/Shops.jsx";
 import InitializeShopStock from "../components/InitializeShopStock.jsx";
+import StockTransfers from "../components/StockTransfers.jsx";
 import { useAdminAuth } from "../context/adminAuth.js";
 import { canAccessPage, isShopAdmin, isSuperAdmin } from "../utils/adminAccess.js";
 
@@ -114,6 +115,8 @@ const Admin = () => {
         return <Shops />;
       case "stock-initialization":
         return <InitializeShopStock actor={{ firebaseUser, profile, shop }} />;
+      case "transfers":
+        return <StockTransfers actor={{ firebaseUser, profile, shop }} />;
       default:
         return <Dashboard onNavigateToTab={handleTabChange} />;
     }
@@ -224,6 +227,14 @@ const Admin = () => {
                   <FiPackage size={18} />
                   <span>Products</span>
                   {isLocked("products") && <FiLock className="admin-tab-lock" size={14} aria-hidden="true" />}
+                </button>
+              </li>
+
+              <li className={`${activeTab === "transfers" ? "active" : ""} ${isLocked("transfers") ? "locked" : ""}`}>
+                <button onClick={() => handleTabChange("transfers")} aria-label={`Shop transfers${isLocked("transfers") ? " (locked)" : ""}`}>
+                  <FiDatabase size={18} />
+                  <span>Shop Transfers</span>
+                  {isLocked("transfers") && <FiLock className="admin-tab-lock" size={14} aria-hidden="true" />}
                 </button>
               </li>
 

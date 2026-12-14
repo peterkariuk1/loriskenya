@@ -149,6 +149,120 @@
   margin-top: 12px;
 }
 
+.stock-transfer-panel {
+  border: 1px solid var(--color-border, #d0d5dd);
+  border-radius: 8px;
+  margin: 20px 0;
+  padding: 18px;
+}
+
+.stock-transfer-heading h4 {
+  margin: 0 0 5px;
+}
+
+.stock-transfer-heading p,
+.stock-transfer-balance {
+  color: var(--color-text-secondary, #667085);
+  margin: 0 0 14px;
+}
+
+.stock-transfer-fields,
+.stock-transfer-history-filters {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  margin-bottom: 14px;
+}
+
+.stock-transfer-fields label,
+.stock-transfer-history-filters label {
+  display: grid;
+  gap: 6px;
+}
+
+.stock-transfer-fields label > span,
+.stock-transfer-history-filters label > span {
+  color: var(--color-text-secondary, #667085);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.stock-transfer-fields input,
+.stock-transfer-fields select,
+.stock-transfer-history-filters input,
+.stock-transfer-history-filters select {
+  border: 1px solid var(--color-border, #d0d5dd);
+  border-radius: 5px;
+  box-sizing: border-box;
+  min-height: 40px;
+  padding: 8px;
+  width: 100%;
+}
+
+.stock-transfer-balance {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+}
+
+.stock-transfer-blocked,
+.stock-transfer-error {
+  color: #9c2525;
+}
+
+.stock-transfer-success {
+  color: #216e39;
+}
+
+.stock-transfer-confirm {
+  border-top: 1px solid var(--color-border, #e5e7eb);
+  margin-top: 16px;
+  padding-top: 12px;
+}
+
+.stock-transfer-confirm > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.stock-tool-secondary {
+  background: #fff;
+  color: #222;
+}
+
+.stock-transfer-history {
+  display: grid;
+  gap: 10px;
+  margin: 16px 0;
+}
+
+.stock-transfer-record {
+  align-items: center;
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-radius: 7px;
+  display: flex;
+  gap: 18px;
+  justify-content: space-between;
+  padding: 14px;
+}
+
+.stock-transfer-record-main,
+.stock-transfer-record-balances {
+  display: grid;
+  gap: 5px;
+}
+
+.stock-transfer-record-main small {
+  color: var(--color-text-secondary, #667085);
+}
+
+.stock-transfer-record-balances {
+  color: var(--color-text-secondary, #667085);
+  font-size: 0.9rem;
+  text-align: right;
+}
+
 @media (max-width: 700px) {
   .stock-tool-page {
     padding: 18px 12px;
@@ -156,5 +270,14 @@
 
   .stock-tool-panel {
     padding: 16px;
+  }
+
+  .stock-transfer-record {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .stock-transfer-record-balances {
+    text-align: left;
   }
 }

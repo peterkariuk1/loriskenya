@@ -20,10 +20,11 @@ import { getStockQuantity, getStockLabel } from '../utils/inventory';
 import { invalidateProducts } from '../data/productStore.js';
 import ProductEditModal from './ProductEditModal.jsx';
 import ProductPrintDialog from './ProductPrintDialog.jsx';
-import { isSuperAdmin, productPermissions } from '../utils/adminAccess.js';
+import { canPrintProducts, isSuperAdmin, productPermissions } from '../utils/adminAccess.js';
 import { buildPrintModel } from '../utils/productPrintModel.js';
 import { getProductPrintFilename, renderProductPrintHtml } from '../utils/productPrintRenderer.js';
 import { printHtmlInIframe } from '../utils/printHtmlInIframe.js';
+import StockTransferPanel from './StockTransferPanel.jsx';
 
 const movementDate = (value) => {
   if (!value) return new Date(0);
@@ -92,8 +93,9 @@ function UpdateProducts({ onAddProduct, actor }) {
     [products]
   );
   const permissions = productPermissions(actor?.profile, actor?.shop);
-  const canPrint = isSuperAdmin(actor?.profile) || permissions.editProduct || permissions.editStock;
+  const canPrint = canPrintProducts(actor?.profile, actor?.shop);
   const superAdmin = isSuperAdmin(actor?.profile);
+  const canManageStock = superAdmin || permissions.editStock;
   const canPrintStock = superAdmin || permissions.editStock;
   const printActor = useMemo(() => ({
     firebaseUser: actor?.firebaseUser,
@@ -363,6 +365,7 @@ function UpdateProducts({ onAddProduct, actor }) {
     try {
       const movementConstraints = [
         where('productId', '==', product.id),
+        ...(!superAdmin && actor?.shop?.id ? [where('shopId', '==', actor.shop.id)] : []),
         orderBy('createdAt', 'desc'),
         ...(cursor ? [startAfter(cursor)] : []),
         limit(50),
@@ -384,6 +387,7 @@ function UpdateProducts({ onAddProduct, actor }) {
         const fallbackSnapshot = await getDocs(query(
           collection(db, 'stock_movements'),
           where('productId', '==', product.id),
+          ...(!superAdmin && actor?.shop?.id ? [where('shopId', '==', actor.shop.id)] : []),
           limit(50)
         ));
         const fallbackMovements = fallbackSnapshot.docs.map((movementDoc) => ({
@@ -416,7 +420,12 @@ function UpdateProducts({ onAddProduct, actor }) {
     setMovementSearch('');
     setMovementError('');
     setMovementSaveError('');
-    await loadMovements(product);
+    if (canManageStock) {
+      await loadMovements(product);
+    } else {
+      setMovements([]);
+      setMovementLoading(false);
+    }
   };
 
   const closeStockModal = () => {
@@ -673,59 +682,70 @@ function UpdateProducts({ onAddProduct, actor }) {
               <div>
                 <h3>{selectedProduct.name}</h3>
                 <p>{selectedProduct.category || 'Uncategorized'} · KSh {Number(selectedProduct.price || 0).toLocaleString()}</p>
-                <strong>{getStockQuantity(selectedProduct)} units · {getStockLabel(selectedProduct)}</strong>
+                {canManageStock && <strong>{getStockQuantity(selectedProduct)} units · {getStockLabel(selectedProduct)}</strong>}
               </div>
               <button type="button" className="update-modal-close" onClick={closeStockModal} aria-label="Close stock details">×</button>
             </div>
             <div className="update-modal-content">
-              <form className="stock-adjustment-form" onSubmit={handleStockAdjustment}>
-                <h4>Adjust quantity</h4>
-                <label>Type
-                  <select value={stockForm.type} onChange={(event) => setStockForm({ ...stockForm, type: event.target.value })}>
-                    <option>Restock/Add</option>
-                    <option>Remove/Correction</option>
-                  </select>
-                </label>
-                <label>Amount
-                  <input type="number" min="1" step="1" value={stockForm.amount} onChange={(event) => setStockForm({ ...stockForm, amount: event.target.value })} required />
-                </label>
-                <label>Note (optional)
-                  <input type="text" value={stockForm.note} onChange={(event) => setStockForm({ ...stockForm, note: event.target.value })} />
-                </label>
-                {movementSaveError && <p className="update-stock-error" role="alert">{movementSaveError}</p>}
-                <button type="submit" className="update-action-btn update-save-btn" disabled={movementSaving}>
-                  {movementSaving ? 'Saving...' : 'Save adjustment'}
-                </button>
-              </form>
+              {canManageStock && (
+                <form className="stock-adjustment-form" onSubmit={handleStockAdjustment}>
+                  <h4>Adjust quantity</h4>
+                  <label>Type
+                    <select value={stockForm.type} onChange={(event) => setStockForm({ ...stockForm, type: event.target.value })}>
+                      <option>Restock/Add</option>
+                      <option>Remove/Correction</option>
+                    </select>
+                  </label>
+                  <label>Amount
+                    <input type="number" min="1" step="1" value={stockForm.amount} onChange={(event) => setStockForm({ ...stockForm, amount: event.target.value })} required />
+                  </label>
+                  <label>Note (optional)
+                    <input type="text" value={stockForm.note} onChange={(event) => setStockForm({ ...stockForm, note: event.target.value })} />
+                  </label>
+                  {movementSaveError && <p className="update-stock-error" role="alert">{movementSaveError}</p>}
+                  <button type="submit" className="update-action-btn update-save-btn" disabled={movementSaving}>
+                    {movementSaving ? 'Saving...' : 'Save adjustment'}
+                  </button>
+                </form>
+              )}
 
-              <div className="stock-history">
-                <div className="stock-history-heading"><h4>Stock history</h4><span>Latest 50</span></div>
-                <div className="stock-history-filters">
-                  <select value={movementFilter} onChange={(event) => setMovementFilter(event.target.value)}>
-                    <option value="all">All types</option>
-                    <option value="Restock/Add">Restock/Add</option>
-                    <option value="Remove/Correction">Remove/Correction</option>
-                    <option value="sale">Sale</option>
-                  </select>
-                  <input type="search" placeholder="Search notes" value={movementSearch} onChange={(event) => setMovementSearch(event.target.value)} />
-                </div>
-                {movementError && <p className="update-stock-error" role="alert">{movementError}</p>}
-                {movementLoading ? <p>Loading history...</p> : filteredMovements.length === 0 ? <p>No stock movements recorded.</p> : (
-                  <div className="inventory-movement-list">
-                    {filteredMovements.map((movement) => (
-                      <div className="inventory-movement" key={movement.id}>
-                        <strong>{movement.change > 0 ? '+' : ''}{movement.change}</strong>
-                        <div><strong>{movement.type}</strong><span>{movement.note || 'No note'}</span></div>
-                        <span>{formatMovementDate(movement.createdAt)}</span>
-                        <span>{movement.previousQty} → {movement.newQty}</span>
-                      </div>
-                    ))}
+              {canManageStock && <StockTransferPanel product={selectedProduct} actor={actor} />}
+
+              {canManageStock && (
+                <div className="stock-history">
+                  <div className="stock-history-heading"><h4>Stock history</h4><span>Latest 50</span></div>
+                  <div className="stock-history-filters">
+                    <select value={movementFilter} onChange={(event) => setMovementFilter(event.target.value)}>
+                      <option value="all">All types</option>
+                      <option value="Restock/Add">Restock/Add</option>
+                      <option value="Remove/Correction">Remove/Correction</option>
+                      <option value="sale">Sale</option>
+                      <option value="transfer_out">Transfer out</option>
+                      <option value="transfer_in">Transfer in</option>
+                    </select>
+                    <input type="search" placeholder="Search notes" value={movementSearch} onChange={(event) => setMovementSearch(event.target.value)} />
                   </div>
-                )}
-                {movementHasMore && movementCursor && (
-                  <button type="button" className="admin-back-button" onClick={() => loadMovements(selectedProduct, movementCursor, false)}>Load more</button>
-                )}
-              </div>
+                  {movementError && <p className="update-stock-error" role="alert">{movementError}</p>}
+                  {movementLoading ? <p>Loading history...</p> : filteredMovements.length === 0 ? <p>No stock movements recorded.</p> : (
+                    <div className="inventory-movement-list">
+                      {filteredMovements.map((movement) => (
+                        <div className="inventory-movement" key={movement.id}>
+                          <strong>{movement.change > 0 ? '+' : ''}{movement.change}</strong>
+                          <div><strong>{movement.type}</strong><span>{movement.note || 'No note'}</span></div>
+                          <span>{formatMovementDate(movement.createdAt)}</span>
+                          <span>{movement.previousQty} → {movement.newQty}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {movementHasMore && movementCursor && (
+                    <button type="button" className="admin-back-button" onClick={() => loadMovements(selectedProduct, movementCursor, false)}>Load more</button>
+                  )}
+                </div>
+              )}
+              {!canManageStock && (
+                <p className="stock-history-permission-note">Stock details are available to users with stock-management permission.</p>
+              )}
             </div>
           </div>
         </div>

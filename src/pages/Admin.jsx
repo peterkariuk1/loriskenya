@@ -93,22 +93,22 @@ const Admin = () => {
 
     switch (activeTab) {
       case "dashboard":
-        return <Dashboard onNavigateToTab={handleTabChange} />;
+        return <Dashboard onNavigateToTab={handleTabChange} actor={{ firebaseUser, profile, shop }} />;
       case "orders":
         return <AdminOrders isAdmin={true} />;
       case "sales":
-        return <Sales />;
+        return <Sales actor={{ firebaseUser, profile, shop }} />;
       case "all-sales":
         return <AllSales />;
       case "products":
         return showProductUpload
-          ? <><button type="button" className="admin-back-button" onClick={() => setShowProductUpload(false)}>Back to Products</button><UploadProducts /></>
+          ? <><button type="button" className="admin-back-button" onClick={() => setShowProductUpload(false)}>Back to Products</button><UploadProducts actor={{ firebaseUser, profile, shop }} /></>
           : <UpdateProducts
             onAddProduct={() => setShowProductUpload(true)}
             actor={{ firebaseUser, profile, shop }}
           />;
       case "offers":
-        return <AdminOffers />;
+        return <AdminOffers actor={{ firebaseUser, profile, shop }} />;
       case "customers":
         return <Customers />;
       case "shops":
@@ -118,7 +118,7 @@ const Admin = () => {
       case "transfers":
         return <StockTransfers actor={{ firebaseUser, profile, shop }} />;
       default:
-        return <Dashboard onNavigateToTab={handleTabChange} />;
+        return <Dashboard onNavigateToTab={handleTabChange} actor={{ firebaseUser, profile, shop }} />;
     }
   };
 

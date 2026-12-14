@@ -745,8 +745,8 @@ service cloud.firestore {
       function canListStock() {
         return isSuperAdmin()
           || (isShopAdmin()
-            && hasProductPermission("editStock")
-            && resource.data.shopId == currentShopId());
+            && resource.data.shopId == currentShopId()
+            && (hasProductPermission("editStock") || hasShopPermission("dashboard")));
       }
 
       function validStockOperation(shopId, productId, previousQty) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildSaleItems, getPosTotals, posFreeKey, priceSale, unitsByProduct } from "./posSale.js";
+import { buildSaleItems, getPosStockIssue, getPosTotals, posFreeKey, priceSale, unitsByProduct } from "./posSale.js";
 
 const live = { startAt: new Date("2026-01-01"), endAt: new Date("2099-01-01"), createdAt: new Date("2026-01-01") };
 const amber = { id: "a", name: "Amber", category: "Perfume", price: 2000, stockQuantity: 10 };
@@ -53,4 +53,26 @@ test("an expired offer is not applied when the sale is re-priced", () => {
   const cart = [{ key: "a", id: "a", quantity: 1 }];
   const later = new Date("2099-02-01");
   assert.equal(priceSale(cart, byId, offers, later).total, 2000);
+});
+
+test("POS availability is based only on the selected shop stock records", () => {
+  const units = new Map([["a", { productId: "a", name: "Amber", quantity: 2 }]]);
+  const stockRows = [
+    { shopId: "cbd", productId: "a", quantity: 8 },
+    { shopId: "annex", productId: "a", quantity: 1 },
+  ];
+
+  assert.deepEqual(getPosStockIssue(units, stockRows, "annex"), {
+    productId: "a",
+    name: "Amber",
+    quantity: 2,
+    available: 1,
+  });
+  assert.equal(getPosStockIssue(units, stockRows, "cbd"), null);
+  assert.deepEqual(getPosStockIssue(units, stockRows, "missing"), {
+    productId: "a",
+    name: "Amber",
+    quantity: 2,
+    available: 0,
+  });
 });

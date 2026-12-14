@@ -27,6 +27,19 @@ export const unitsByProduct = (pricing) => {
   return units;
 };
 
+export const getPosStockIssue = (units, stockRows, shopId) => {
+  const quantities = new Map(
+    stockRows
+      .filter((stock) => stock?.shopId === shopId)
+      .map((stock) => [String(stock.productId), Number(stock.quantity) || 0])
+  );
+  for (const entry of units.values()) {
+    const available = quantities.get(String(entry.productId)) || 0;
+    if (entry.quantity > available) return { ...entry, available };
+  }
+  return null;
+};
+
 // Offers first, then the cash discount on the offer-adjusted total (never more than it).
 export const getPosTotals = (pricing, discountInput) => {
   const { amount: discount, error } = parseCashDiscount(discountInput, pricing.total);

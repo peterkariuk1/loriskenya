@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { collection, deleteDoc, doc, getDocs, orderBy, query, updateDoc } from "firebase/firestore";
+import { collection, deleteDoc, doc, getDocs, orderBy, query, updateDoc, where } from "firebase/firestore";
 import { FiAlertTriangle, FiCopy, FiEdit, FiPause, FiPlay, FiTrash2 } from "react-icons/fi";
 import { db } from "../../firebase/firebaseConfig";
 import { getProducts } from "../data/productStore.js";
 import { invalidateOffers } from "../data/offerStore.js";
 import { saveOffer } from "../data/offerAdmin.js";
+import { productPermissions, isSuperAdmin } from "../utils/adminAccess.js";
+import { buildInventoryViewProducts } from "../utils/shopInventory.js";
 import {
   describeOffer,
   describeTargets,
@@ -32,7 +34,7 @@ const formatDateTime = (value) => {
 
 const typeLabel = (type) => OFFER_TYPES.find((item) => item.value === type)?.label || type;
 
-function AdminOffers() {
+function AdminOffers({ actor }) {
   const [offers, setOffers] = useState([]);
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -42,18 +44,30 @@ function AdminOffers() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [busyId, setBusyId] = useState(null);
   const [actionMessage, setActionMessage] = useState(null);
+  const inventoryActor = useMemo(() => ({
+    profile: actor?.profile,
+    shop: actor?.shop,
+  }), [actor?.profile, actor?.shop]);
 
   // One query for the list; products come from the shared product cache.
   useEffect(() => {
     let active = true;
+    const stockPermission = productPermissions(actor?.profile, actor?.shop).editStock;
     Promise.all([
       getDocs(query(collection(db, "offers"), orderBy("createdAt", "desc"))),
       getProducts(),
+      !isSuperAdmin(actor?.profile) && stockPermission && actor?.shop?.id
+        ? getDocs(query(collection(db, "shop_stock"), where("shopId", "==", actor.shop.id)))
+        : Promise.resolve(null),
     ])
-      .then(([snapshot, allProducts]) => {
+      .then(([snapshot, allProducts, stockSnapshot]) => {
         if (!active) return;
         setOffers(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
-        setProducts(allProducts);
+        setProducts(buildInventoryViewProducts(
+          allProducts,
+          stockSnapshot?.docs.map((item) => ({ id: item.id, ...item.data() })) || [],
+          { actor: inventoryActor, selectedShopId: "all" }
+        ));
       })
       .catch((loadError) => {
         console.error("Error loading offers:", loadError);
@@ -61,7 +75,7 @@ function AdminOffers() {
       })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, []);
+  }, [actor?.profile, actor?.shop, inventoryActor]);
 
   // Statuses are computed from the clock, so refresh them while the page is open.
   useEffect(() => {

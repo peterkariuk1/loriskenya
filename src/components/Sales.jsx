@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   collection,
   doc,
@@ -9,6 +9,7 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  where,
 } from "firebase/firestore";
 import {
   FiCheckCircle,
@@ -29,13 +30,15 @@ import { FaCreditCard } from "react-icons/fa";
 
 import { db, auth } from "../../firebase/firebaseConfig";
 import { getStockQuantity } from "../utils/inventory";
+import { buildInventoryViewProducts } from "../utils/shopInventory.js";
 import { invalidateProducts } from "../data/productStore.js";
 import { isValidLocalKenyanPhone, normalizeKenyanPhone, toWhatsAppPhone } from "../utils/phone";
 import { formatReceiptItems, getReceiptGreeting, getReceiptOfferLine, getSaleDiscountAmount } from "../utils/receipt.js";
 import { invalidateOffers, loadOffers, useOffersLoaded, useStorefrontOffers } from "../data/offerStore.js";
 import { getEligibleProducts } from "../offers/offerModel.js";
-import { buildSaleItems, getPosTotals, posFreeKey, priceSale, summarizeOffers, unitsByProduct } from "../offers/posSale.js";
+import { buildSaleItems, getPosStockIssue, getPosTotals, posFreeKey, priceSale, summarizeOffers, unitsByProduct } from "../offers/posSale.js";
 import FreeItemPicker from "./FreeItemPicker.jsx";
+import { isSuperAdmin } from "../utils/adminAccess.js";
 import "../styles/offerCards.css";
 import { REVIEW_URL } from "../utils/reviewConfig.js";
 import { shouldIncludeReviewLink } from "../utils/reviewLink.js";
@@ -61,8 +64,11 @@ const createReceiptMessage = (sale, includeReviewLink = false) => {
   return `${getReceiptGreeting(sale.customerName)} thank you for shopping with Loris Kenya! Your receipt ${sale.receiptNumber} is ready.\n\nItems: ${items}${discountLine}\nTotal: ${formatPrice(sale.total)}\n\nWe appreciate your support.${reviewLine}`;
 };
 
-function Sales() {
+function Sales({ actor }) {
   const [products, setProducts] = useState([]);
+  const [stockRows, setStockRows] = useState([]);
+  const [shops, setShops] = useState([]);
+  const [selectedShopId, setSelectedShopId] = useState(actor?.shop?.id || "");
   const [customers, setCustomers] = useState([]);
   const [cart, setCart] = useState([]);
   const [search, setSearch] = useState("");
@@ -77,6 +83,11 @@ function Sales() {
   const [message, setMessage] = useState(null);
   const [lastSale, setLastSale] = useState(null);
   const salesPageRef = useRef(null);
+  const superAdmin = isSuperAdmin(actor?.profile);
+  const inventoryActor = useMemo(() => ({
+    profile: actor?.profile,
+    shop: actor?.shop,
+  }), [actor?.profile, actor?.shop]);
 
   // Offers: loaded fresh when the POS opens (shared offer cache), re-checked on Complete Sale.
   const offers = useStorefrontOffers();
@@ -86,23 +97,48 @@ function Sales() {
     loadOffers();
   }, []);
 
-  const loadData = async () => {
-    const [productSnapshot, customerSnapshot] = await Promise.all([
+  const loadData = useCallback(async (requestedShopId = "") => {
+    let nextShops = [];
+    if (superAdmin) {
+      const shopsSnapshot = await getDocs(query(
+        collection(db, "shops"),
+        where("active", "==", true),
+      ));
+      nextShops = shopsSnapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+      setShops(nextShops);
+    } else if (!superAdmin && actor?.shop) {
+      nextShops = [actor.shop];
+    }
+
+    const shopId = requestedShopId
+      || actor?.shop?.id
+      || (superAdmin ? nextShops.find((shop) => shop.isMain)?.id || nextShops[0]?.id : "");
+    const [productSnapshot, customerSnapshot, stockSnapshot] = await Promise.all([
       getDocs(query(collection(db, "products"), orderBy("name"))),
       getDocs(query(collection(db, "users"), limit(500))),
+      shopId
+        ? getDocs(query(collection(db, "shop_stock"), where("shopId", "==", shopId)))
+        : Promise.resolve(null),
     ]);
-    setProducts(productSnapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
+    const rawProducts = productSnapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+    const nextStockRows = stockSnapshot?.docs.map((item) => ({ id: item.id, ...item.data() })) || [];
+    setProducts(buildInventoryViewProducts(rawProducts, nextStockRows, {
+      actor: inventoryActor,
+      selectedShopId: shopId,
+    }));
+    setStockRows(nextStockRows);
+    setSelectedShopId(shopId);
     setCustomers(customerSnapshot.docs
       .map((item) => ({ id: item.id, ...item.data() }))
       .filter((customer) => customer.role !== "admin"));
-  };
+  }, [actor?.shop, inventoryActor, superAdmin]);
 
   useEffect(() => {
-    loadData().catch((error) => {
+    loadData("").catch((error) => {
       console.error("Unable to load POS data:", error);
       setMessage({ type: "error", text: "Unable to load products and customers." });
     });
-  }, []);
+  }, [loadData]);
 
   const categories = useMemo(
     () => ["all", ...new Set(products.map((product) => product.category).filter(Boolean))],
@@ -138,7 +174,8 @@ function Sales() {
   const units = unitsByProduct(pricing);
   const unitsOf = (productId) => units.get(productId)?.quantity || 0;
   const stockOf = (productId) => getStock(productsById.get(productId));
-  const stockIssues = [...units.values()].filter((entry) => entry.quantity > stockOf(entry.productId));
+  const stockIssue = getPosStockIssue(units, stockRows, selectedShopId);
+  const stockIssues = stockIssue ? [stockIssue] : [];
 
   // Free picks whose offer no longer applies (bought item removed, offer ended) leave the sale.
   useEffect(() => {
@@ -241,6 +278,11 @@ function Sales() {
       return;
     }
     const normalizedPhone = normalizeKenyanPhone(phone, { allowInternational: false });
+    const cashierId = auth.currentUser?.uid;
+    if (!cashierId) {
+      setMessage({ type: "error", text: "Your sign-in session could not be verified. Sign in again." });
+      return;
+    }
     setProcessing(true);
     setMessage(null);
     try {
@@ -250,21 +292,45 @@ function Sales() {
       const freshOffers = await loadOffers();
       const saleRef = doc(collection(db, "orders"));
       const productIds = [...new Set(cart.map((item) => item.id))];
+      const selectedShop = shops.find((shop) => shop.id === selectedShopId) || actor?.shop;
+      if (!selectedShopId || !selectedShop) throw new Error("Choose an active shop before completing a sale.");
+      const productRefs = new Map(productIds.map((id) => [id, doc(db, "products", id)]));
+      const stockRefs = new Map(productIds.map((id) => [
+        id,
+        doc(db, "shop_stock", `${selectedShopId}__${id}`),
+      ]));
+      const movementRefs = new Map(productIds.map((id) => [
+        id,
+        doc(collection(db, "stock_movements")),
+      ]));
 
       // One transaction: re-read products, re-price, check stock for every unit handed over
       // (paid, free and bundled), reduce stock and record the sale. Nothing is written on failure.
       const saleData = await runTransaction(db, async (transaction) => {
-        const snapshots = await Promise.all(productIds.map((id) => transaction.get(doc(db, "products", id))));
+        const [productSnapshots, stockSnapshots] = await Promise.all([
+          Promise.all(productIds.map((id) => transaction.get(productRefs.get(id)))),
+          Promise.all(productIds.map((id) => transaction.get(stockRefs.get(id)))),
+        ]);
         const freshProducts = new Map();
-        snapshots.forEach((snapshot, index) => {
+        productSnapshots.forEach((snapshot, index) => {
           if (!snapshot.exists()) {
             const name = cart.find((item) => item.id === productIds[index])?.name || "A product";
             throw new Error(`${name} no longer exists.`);
           }
           freshProducts.set(snapshot.id, { id: snapshot.id, ...snapshot.data() });
         });
+        const freshStockRows = stockSnapshots.flatMap((snapshot) => (
+          snapshot.exists()
+            ? [{ id: snapshot.id, ...snapshot.data() }]
+            : []
+        ));
+        const freshInventory = buildInventoryViewProducts([...freshProducts.values()], freshStockRows, {
+          actor: inventoryActor,
+          selectedShopId,
+        });
+        const freshInventoryById = new Map(freshInventory.map((product) => [product.id, product]));
 
-        const finalPricing = priceSale(cart, freshProducts, freshOffers, new Date());
+        const finalPricing = priceSale(cart, freshInventoryById, freshOffers, new Date());
         if (finalPricing.total !== pricing.total || finalPricing.totalSaved !== pricing.totalSaved || finalPricing.rejectedFreeChoices.length) {
           throw new Error("Prices or offers changed while this sale was open. Check the updated cart and complete the sale again.");
         }
@@ -272,20 +338,65 @@ function Sales() {
         if (finalTotals.discountError) throw new Error(finalTotals.discountError);
 
         const finalUnits = [...unitsByProduct(finalPricing).values()];
+        const stockIssue = getPosStockIssue(finalUnits, freshStockRows, selectedShopId);
+        if (stockIssue) {
+          throw new Error(
+            `Not enough stock for ${stockIssue.name}: ${stockIssue.quantity} needed `
+            + `(free items included), ${stockIssue.available} available.`
+          );
+        }
+        const stockLines = Object.fromEntries(finalUnits.map((entry) => [entry.productId, entry.quantity]));
         finalUnits.forEach((entry) => {
-          const stock = getStock(freshProducts.get(entry.productId));
-          if (stock < entry.quantity) {
-            throw new Error(`Not enough stock for ${entry.name}: ${entry.quantity} needed (free items included), ${stock} available.`);
+          const rawProduct = freshProducts.get(entry.productId);
+          const stockBefore = freshStockRows.find((stock) => stock.productId === entry.productId)?.quantity || 0;
+          const stockAfter = stockBefore - entry.quantity;
+          const productTotalBefore = getStock(rawProduct);
+          const productTotalAfter = productTotalBefore - entry.quantity;
+          if (productTotalAfter < 0) {
+            throw new Error(`The product total for ${entry.name} is inconsistent with shop stock.`);
           }
-        });
-        finalUnits.forEach((entry) => {
-          const remaining = getStock(freshProducts.get(entry.productId)) - entry.quantity;
-          transaction.update(doc(db, "products", entry.productId), { stockQuantity: remaining, inStock: remaining > 0 });
+          const timestamp = serverTimestamp();
+
+          transaction.update(productRefs.get(entry.productId), {
+            stockQuantity: productTotalAfter,
+            inStock: productTotalAfter > 0,
+            stockOperationType: "sale",
+            stockOperationId: saleRef.id,
+            updatedAt: timestamp,
+          });
+          transaction.set(stockRefs.get(entry.productId), {
+            shopId: selectedShopId,
+            productId: entry.productId,
+            quantity: stockAfter,
+            updatedAt: timestamp,
+            updatedBy: cashierId,
+            lastOperationType: "sale",
+            lastOperationId: saleRef.id,
+          });
+          transaction.set(movementRefs.get(entry.productId), {
+            shopId: selectedShopId,
+            shopName: selectedShop.name || "Unnamed shop",
+            productId: entry.productId,
+            productName: entry.name,
+            change: -entry.quantity,
+            previousQty: stockBefore,
+            newQty: stockAfter,
+            productTotalBefore,
+            productTotalAfter,
+            type: "sale",
+            note: `POS sale ${receiptNumber}`,
+            createdBy: cashierId,
+            createdAt: timestamp,
+            operationId: saleRef.id,
+          });
         });
 
         const data = {
           receiptNumber,
           orderMethod: "pos",
+          shopId: selectedShopId,
+          shopName: selectedShop.name || "Unnamed shop",
+          stockLines,
           items: buildSaleItems(finalPricing),
           regularSubtotal: finalTotals.regularSubtotal,
           offerSavings: finalTotals.offerSavings,
@@ -300,7 +411,7 @@ function Sales() {
           customerName: selectedCustomer ? `${selectedCustomer.firstName || ""} ${selectedCustomer.secondName || selectedCustomer.lastName || ""}`.trim() : "Walk-in",
           customerPhone: normalizedPhone || null,
           whatsappReceiptRequested: whatsappReceipt,
-          cashierId: auth.currentUser?.uid || null,
+          cashierId,
           createdAt: serverTimestamp(),
         };
         transaction.set(saleRef, data);
@@ -320,7 +431,7 @@ function Sales() {
       requestAnimationFrame(() => {
         salesPageRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
       });
-      await loadData();
+      await loadData(selectedShopId);
     } catch (error) {
       console.error("Unable to complete POS sale:", error);
       setMessage({ type: "error", text: error.message || "Sale could not be completed." });
@@ -393,6 +504,24 @@ function Sales() {
       <div className="sales-layout">
         <section className="sales-products">
           <div className="sales-toolbar">
+            {superAdmin && (
+              <label className="sales-shop-scope">
+                <span>Sale shop</span>
+                <select
+                  value={selectedShopId}
+                  onChange={(event) => {
+                    setMessage(null);
+                    loadData(event.target.value).catch((error) => {
+                      console.error("Unable to load selected-shop POS stock:", error);
+                      setMessage({ type: "error", text: `Could not load this shop's stock (${error.code || "unknown error"}).` });
+                    });
+                  }}
+                  disabled={processing}
+                >
+                  {shops.map((shop) => <option key={shop.id} value={shop.id}>{shop.name}</option>)}
+                </select>
+              </label>
+            )}
             <div className="sales-search"><FiSearch /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, SKU or barcode" /></div>
             <div className="sales-categories">{categories.map((item) => <button type="button" className={category === item ? "active" : ""} key={item} onClick={() => setCategory(item)}>{item === "all" ? "All" : item}</button>)}</div>
           </div>

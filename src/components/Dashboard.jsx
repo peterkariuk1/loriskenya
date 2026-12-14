@@ -1,15 +1,20 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   FiDollarSign, FiShoppingCart, FiUsers, FiPackage,
   FiArrowRight, FiEye, FiAlertCircle, FiCalendar, FiLoader, FiRefreshCw
 } from 'react-icons/fi';
 import { db } from '../../firebase/firebaseConfig';
 import { collection, getDocs, limit, onSnapshot, orderBy, query, Timestamp, where } from 'firebase/firestore';
-import { getStockQuantity } from '../utils/inventory';
+import { buildInventoryViewProducts } from '../utils/shopInventory.js';
 import { aggregateTodayPosSales, nairobiDayBounds } from '../utils/todayPosSales.js';
 import '../styles/dashboard.css';
 
-const Dashboard = ({ onNavigateToTab }) => {
+const Dashboard = ({ onNavigateToTab, actor }) => {
+  const superAdmin = actor?.profile?.role === 'super_admin';
+  const inventoryActor = useMemo(() => ({
+    profile: actor?.profile,
+    shop: actor?.shop,
+  }), [actor?.profile, actor?.shop]);
   // State for storing Firebase data
   const [stats, setStats] = useState({
     revenue: 0,
@@ -75,14 +80,19 @@ const Dashboard = ({ onNavigateToTab }) => {
       console.error('Error listening for recent orders:', err);
     });
 
-    getDocs(query(collection(db, 'stock_movements'), orderBy('createdAt', 'desc'), limit(10)))
+    getDocs(query(
+      collection(db, 'stock_movements'),
+      ...(!superAdmin && actor?.shop?.id ? [where('shopId', '==', actor.shop.id)] : []),
+      orderBy('createdAt', 'desc'),
+      limit(10)
+    ))
       .then((snapshot) => setStockMovements(snapshot.docs.map((item) => ({ id: item.id, ...item.data() }))))
       .catch((err) => {
         console.error('Error fetching stock movements:', err);
         setMovementsError('Could not load recent stock movements.');
       });
     return unsubscribeRecentOrders;
-  }, []);
+  }, [actor?.shop?.id, superAdmin]);
 
   useEffect(() => {
     const fetchDashboardData = async () => {
@@ -121,11 +131,20 @@ const Dashboard = ({ onNavigateToTab }) => {
           ...doc.data()
         }));
         const productsCount = productsSnapshot.size;
+        const stockSnapshot = !superAdmin && actor?.shop?.id
+          ? await getDocs(query(
+            collection(db, 'shop_stock'),
+            where('shopId', '==', actor.shop.id)
+          ))
+          : null;
+        const inventoryProducts = buildInventoryViewProducts(
+          productsData,
+          stockSnapshot?.docs.map((stockDoc) => ({ id: stockDoc.id, ...stockDoc.data() })) || [],
+          { actor: inventoryActor, selectedShopId: 'all' }
+        );
 
         // Identify low stock products (for alerts)
-        const lowStockProducts = productsData.filter(product =>
-          getStockQuantity(product) < 5
-        );
+        const lowStockProducts = inventoryProducts.filter((product) => product.stockQuantity < 5);
 
         // Calculate top selling products based on orders
         // This is a simplified version - in real life you might track this differently
@@ -214,7 +233,7 @@ const Dashboard = ({ onNavigateToTab }) => {
     };
 
     fetchDashboardData();
-  }, []);
+  }, [actor?.profile, actor?.shop, inventoryActor, superAdmin]);
 
   // Transform data for display
   const statsForDisplay = [

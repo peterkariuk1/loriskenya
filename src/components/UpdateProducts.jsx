@@ -9,14 +9,15 @@ import {
   limit,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   startAfter,
   where,
-  writeBatch,
 } from 'firebase/firestore';
 import '../styles/update.css';
 import { FiSearch, FiEdit, FiTrash2, FiAlertTriangle, FiPrinter } from 'react-icons/fi';
 import { getStockQuantity, getStockLabel } from '../utils/inventory';
+import { buildInventoryViewProducts, buildShopStockBreakdown } from '../utils/shopInventory.js';
 import { invalidateProducts } from '../data/productStore.js';
 import ProductEditModal from './ProductEditModal.jsx';
 import ProductPrintDialog from './ProductPrintDialog.jsx';
@@ -47,6 +48,10 @@ const printCountSummary = (model) => {
 
 function UpdateProducts({ onAddProduct, actor }) {
   const [products, setProducts] = useState([]);
+  const [stockRows, setStockRows] = useState([]);
+  const [inventoryShops, setInventoryShops] = useState([]);
+  const [stockScopeShopId, setStockScopeShopId] = useState('all');
+  const [stockAdjustmentShopId, setStockAdjustmentShopId] = useState('');
   const [filteredProducts, setFilteredProducts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -57,7 +62,7 @@ function UpdateProducts({ onAddProduct, actor }) {
   const [deleteError, setDeleteError] = useState('');
   const [actionMessage, setActionMessage] = useState(null);
   const [activeCategory, setActiveCategory] = useState('all');
-  const [selectedProduct, setSelectedProduct] = useState(null);
+  const [selectedProductId, setSelectedProductId] = useState(null);
   const [stockModalOpen, setStockModalOpen] = useState(false);
   const [stockForm, setStockForm] = useState({ type: 'Restock/Add', amount: '', note: '' });
   const [movements, setMovements] = useState([]);
@@ -71,7 +76,6 @@ function UpdateProducts({ onAddProduct, actor }) {
   const [movementHasMore, setMovementHasMore] = useState(false);
   const [printDialogOpen, setPrintDialogOpen] = useState(false);
   const [printShops, setPrintShops] = useState([]);
-  const [printShopsLoading, setPrintShopsLoading] = useState(false);
   const [printShopsError, setPrintShopsError] = useState('');
   const [printLoading, setPrintLoading] = useState(false);
   const [printError, setPrintError] = useState('');
@@ -97,6 +101,18 @@ function UpdateProducts({ onAddProduct, actor }) {
   const superAdmin = isSuperAdmin(actor?.profile);
   const canManageStock = superAdmin || permissions.editStock;
   const canPrintStock = superAdmin || permissions.editStock;
+  const inventoryProducts = useMemo(() => buildInventoryViewProducts(products, stockRows, {
+    actor,
+    selectedShopId: stockScopeShopId,
+  }), [actor, products, stockRows, stockScopeShopId]);
+  const selectedProduct = inventoryProducts.find((product) => product.id === selectedProductId) || null;
+  const selectedProductDocument = products.find((product) => product.id === selectedProductId) || null;
+  const transferProduct = selectedProduct && selectedProductDocument
+    ? { ...selectedProduct, stockQuantity: getStockQuantity(selectedProductDocument) }
+    : selectedProduct;
+  const activeAdjustmentShopId = superAdmin
+    ? (stockScopeShopId === 'all' ? stockAdjustmentShopId : stockScopeShopId)
+    : actor?.shop?.id || '';
   const printActor = useMemo(() => ({
     firebaseUser: actor?.firebaseUser,
     profile: actor?.profile,
@@ -161,17 +177,7 @@ function UpdateProducts({ onAddProduct, actor }) {
       setPrintShops(actor?.shop ? [actor.shop] : []);
       return;
     }
-
-    setPrintShopsLoading(true);
-    try {
-      const snapshot = await getDocs(collection(db, 'shops'));
-      setPrintShops(snapshot.docs.map((shopDoc) => ({ id: shopDoc.id, ...shopDoc.data() })));
-    } catch (error) {
-      console.error('Unable to load shops for product printing:', error);
-      setPrintShopsError(`Could not load the shop list (${error.code || 'unknown error'}).`);
-    } finally {
-      setPrintShopsLoading(false);
-    }
+    setPrintShops(inventoryShops);
   };
 
   const closePrintDialog = () => {
@@ -275,35 +281,60 @@ function UpdateProducts({ onAddProduct, actor }) {
     }
   };
 
-  // Fetch products on component mount
+  // Load each inventory scope once, then merge shop stock into the product list.
   useEffect(() => {
+    let active = true;
     const fetchProducts = async () => {
       try {
         setLoading(true);
         const productsQuery = query(collection(db, 'products'), orderBy('name'));
-        const querySnapshot = await getDocs(productsQuery);
+        const stockQuery = superAdmin
+          ? getDocs(collection(db, 'shop_stock'))
+          : canManageStock && actor?.shop?.id
+            ? getDocs(query(collection(db, 'shop_stock'), where('shopId', '==', actor.shop.id)))
+            : Promise.resolve(null);
+        const shopsQuery = superAdmin ? getDocs(query(collection(db, 'shops'), orderBy('name'))) : Promise.resolve(null);
+        const [querySnapshot, stockSnapshot, shopsSnapshot] = await Promise.all([
+          getDocs(productsQuery),
+          stockQuery,
+          shopsQuery,
+        ]);
 
         const productsData = querySnapshot.docs.map(doc => ({
           id: doc.id,
           ...doc.data()
         }));
-
+        const nextStockRows = stockSnapshot?.docs.map((stockDoc) => ({
+          id: stockDoc.id,
+          ...stockDoc.data(),
+        })) || [];
+        const nextShops = shopsSnapshot?.docs.map((shopDoc) => ({
+          id: shopDoc.id,
+          ...shopDoc.data(),
+        })) || (actor?.shop ? [actor.shop] : []);
+        if (!active) return;
         setProducts(productsData);
-        setFilteredProducts(productsData);
+        setStockRows(nextStockRows);
+        setInventoryShops(nextShops);
+        setStockAdjustmentShopId((current) => (
+          current || nextShops.find((shop) => shop.isMain)?.id || nextShops[0]?.id || ''
+        ));
         setLoading(false);
       } catch (err) {
+        if (!active) return;
         console.error("Error fetching products:", err);
-        setError("Failed to load products. Please try again.");
+        setError(`Failed to load products or shop stock (${err.code || 'unknown error'}). Please retry.`);
         setLoading(false);
       }
     };
 
     fetchProducts();
-  }, []);
+    return () => { active = false; };
+  }, [actor?.shop, actor?.shop?.id, canManageStock, superAdmin]);
 
   // Filter products when search term or category changes
   useEffect(() => {
-    let result = products;
+    let result = inventoryProducts;
 
     // Filter by category
     if (activeCategory !== 'all') {
@@ -321,7 +352,7 @@ function UpdateProducts({ onAddProduct, actor }) {
     }
 
     setFilteredProducts(result);
-  }, [searchTerm, activeCategory, products]);
+  }, [searchTerm, activeCategory, inventoryProducts]);
 
   const handleProductSaved = (updatedProduct) => {
     invalidateProducts();
@@ -362,10 +393,13 @@ function UpdateProducts({ onAddProduct, actor }) {
 
   const loadMovements = async (product, cursor = null, replace = true) => {
     setMovementLoading(true);
+    const historyShopId = superAdmin
+      ? (stockScopeShopId === 'all' ? '' : stockScopeShopId)
+      : actor?.shop?.id || '';
     try {
       const movementConstraints = [
         where('productId', '==', product.id),
-        ...(!superAdmin && actor?.shop?.id ? [where('shopId', '==', actor.shop.id)] : []),
+        ...(historyShopId ? [where('shopId', '==', historyShopId)] : []),
         orderBy('createdAt', 'desc'),
         ...(cursor ? [startAfter(cursor)] : []),
         limit(50),
@@ -387,7 +421,7 @@ function UpdateProducts({ onAddProduct, actor }) {
         const fallbackSnapshot = await getDocs(query(
           collection(db, 'stock_movements'),
           where('productId', '==', product.id),
-          ...(!superAdmin && actor?.shop?.id ? [where('shopId', '==', actor.shop.id)] : []),
+          ...(historyShopId ? [where('shopId', '==', historyShopId)] : []),
           limit(50)
         ));
         const fallbackMovements = fallbackSnapshot.docs.map((movementDoc) => ({
@@ -413,7 +447,12 @@ function UpdateProducts({ onAddProduct, actor }) {
   };
 
   const openStockModal = async (product) => {
-    setSelectedProduct(product);
+    setSelectedProductId(product.id);
+    if (superAdmin && stockScopeShopId === 'all') {
+      setStockAdjustmentShopId((current) => (
+        current || inventoryShops.find((shop) => shop.isMain)?.id || inventoryShops[0]?.id || ''
+      ));
+    }
     setStockModalOpen(true);
     setStockForm({ type: 'Restock/Add', amount: '', note: '' });
     setMovementFilter('all');
@@ -431,64 +470,117 @@ function UpdateProducts({ onAddProduct, actor }) {
   const closeStockModal = () => {
     if (movementSaving) return;
     setStockModalOpen(false);
-    setSelectedProduct(null);
+    setSelectedProductId(null);
   };
 
   const handleStockAdjustment = async (event) => {
     event.preventDefault();
     const amount = Number(stockForm.amount);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      setMovementSaveError('Enter an amount greater than zero.');
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+      setMovementSaveError('Enter a whole-number amount greater than zero.');
       return;
     }
     if (!selectedProduct) return;
-
-    const previousQty = getStockQuantity(selectedProduct);
-    const change = stockForm.type === 'Restock/Add' ? amount : -amount;
-    const newQty = Math.max(0, previousQty + change);
-    if (stockForm.type === 'Remove/Correction' && amount > previousQty) {
-      setMovementSaveError('The removal cannot exceed the current quantity.');
+    if (!activeAdjustmentShopId) {
+      setMovementSaveError('Choose a shop before adjusting stock.');
       return;
     }
+
+    const change = stockForm.type === 'Restock/Add' ? amount : -amount;
 
     setMovementSaving(true);
     setMovementSaveError('');
     try {
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'products', selectedProduct.id), {
-        stockQuantity: newQty,
-        inStock: newQty > 0,
-      });
+      const uid = auth.currentUser?.uid;
+      if (!uid) throw new Error('Your sign-in session could not be verified.');
+      const productRef = doc(db, 'products', selectedProduct.id);
+      const stockRef = doc(db, 'shop_stock', `${activeAdjustmentShopId}__${selectedProduct.id}`);
       const movementRef = doc(collection(db, 'stock_movements'));
-      batch.set(movementRef, {
+      const shopName = inventoryShops.find((shop) => shop.id === activeAdjustmentShopId)?.name
+        || actor?.shop?.name
+        || 'Unknown shop';
+      const result = await runTransaction(db, async (transaction) => {
+        const [productSnapshot, stockSnapshot] = await Promise.all([
+          transaction.get(productRef),
+          transaction.get(stockRef),
+        ]);
+        if (!productSnapshot.exists()) throw new Error('The product no longer exists.');
+        const productTotalBefore = getStockQuantity(productSnapshot.data());
+        const previousQty = stockSnapshot.exists() ? Number(stockSnapshot.data().quantity) : 0;
+        if (!Number.isSafeInteger(previousQty) || previousQty < 0) {
+          throw new Error('The shop stock record has an invalid quantity.');
+        }
+        const newQty = previousQty + change;
+        if (newQty < 0) throw new Error('The removal cannot exceed this shop’s quantity.');
+        const productTotalAfter = productTotalBefore + change;
+        if (!Number.isSafeInteger(productTotalAfter) || productTotalAfter < 0) {
+          throw new Error('The product total cannot be reduced below zero.');
+        }
+        const timestamp = serverTimestamp();
+
+        transaction.update(productRef, {
+          stockQuantity: productTotalAfter,
+          inStock: productTotalAfter > 0,
+          stockOperationType: 'adjustment',
+          stockOperationId: movementRef.id,
+          updatedAt: timestamp,
+        });
+        transaction.set(stockRef, {
+          shopId: activeAdjustmentShopId,
+          productId: selectedProduct.id,
+          quantity: newQty,
+          updatedAt: timestamp,
+          updatedBy: uid,
+          lastOperationType: 'adjustment',
+          lastOperationId: movementRef.id,
+        });
+        transaction.set(movementRef, {
+          shopId: activeAdjustmentShopId,
+          shopName,
+          productId: selectedProduct.id,
+          productName: selectedProduct.name || '',
+          change,
+          previousQty,
+          newQty,
+          productTotalBefore,
+          productTotalAfter,
+          type: stockForm.type,
+          note: stockForm.note.trim(),
+          createdBy: uid,
+          createdAt: timestamp,
+          operationId: movementRef.id,
+        });
+        return { previousQty, newQty, productTotalAfter };
+      });
+      invalidateProducts();
+
+      setProducts((current) => current.map((product) => (
+        product.id === selectedProduct.id
+          ? { ...product, stockQuantity: result.productTotalAfter, inStock: result.productTotalAfter > 0 }
+          : product
+      )));
+      const nextStockRow = {
+        id: stockRef.id,
+        shopId: activeAdjustmentShopId,
+        productId: selectedProduct.id,
+        quantity: result.newQty,
+      };
+      setStockRows((current) => [
+        ...current.filter((stock) => stock.id !== stockRef.id),
+        nextStockRow,
+      ]);
+      setMovements((current) => [{
+        id: movementRef.id,
+        shopId: activeAdjustmentShopId,
+        shopName,
         productId: selectedProduct.id,
         productName: selectedProduct.name || '',
         change,
-        previousQty,
-        newQty,
+        previousQty: result.previousQty,
+        newQty: result.newQty,
         type: stockForm.type,
         note: stockForm.note.trim(),
-        createdBy: auth.currentUser?.uid || null,
-        createdAt: serverTimestamp(),
-      });
-      await batch.commit();
-      invalidateProducts();
-
-      const updatedProduct = { ...selectedProduct, stockQuantity: newQty, inStock: newQty > 0 };
-      setSelectedProduct(updatedProduct);
-      setProducts((current) => current.map((product) => (
-        product.id === updatedProduct.id ? updatedProduct : product
-      )));
-      setMovements((current) => [{
-        id: movementRef.id,
-        productId: updatedProduct.id,
-        productName: updatedProduct.name || '',
-        change,
-        previousQty,
-        newQty,
-        type: stockForm.type,
-        note: stockForm.note.trim(),
-        createdBy: auth.currentUser?.uid || null,
+        createdBy: uid,
         createdAt: new Date(),
       }, ...current]);
       setStockForm({ type: 'Restock/Add', amount: '', note: '' });
@@ -559,6 +651,25 @@ function UpdateProducts({ onAddProduct, actor }) {
         ))}
       </div>
 
+      {superAdmin && (
+        <label className="product-stock-scope">
+          <span>Stock scope</span>
+          <select
+            value={stockScopeShopId}
+            onChange={(event) => {
+              setStockScopeShopId(event.target.value);
+              if (event.target.value !== 'all') setStockAdjustmentShopId(event.target.value);
+            }}
+            disabled={loading}
+          >
+            <option value="all">All shops (total across all shops)</option>
+            {[...inventoryShops]
+              .sort((left, right) => String(left.name || '').localeCompare(String(right.name || '')))
+              .map((shop) => <option key={shop.id} value={shop.id}>{shop.name || 'Unnamed shop'}</option>)}
+          </select>
+        </label>
+      )}
+
       {/* Products table or grid */}
       {loading ? (
         <div className="update-loading-state">Loading products...</div>
@@ -578,7 +689,9 @@ function UpdateProducts({ onAddProduct, actor }) {
                 <th>Category</th>
                 <th>Price</th>
                 {canManageStock && <th>Stock Status</th>}
-                {canManageStock && <th>Quantity</th>}
+                {canManageStock && (
+                  <th>{superAdmin && stockScopeShopId === 'all' ? 'Total across all shops' : 'Quantity'}</th>
+                )}
                 <th>Actions</th>
               </tr>
             </thead>
@@ -691,9 +804,35 @@ function UpdateProducts({ onAddProduct, actor }) {
               <button type="button" className="update-modal-close" onClick={closeStockModal} aria-label="Close stock details">×</button>
             </div>
             <div className="update-modal-content">
+              {superAdmin && stockScopeShopId === 'all' && (
+                <section className="product-stock-breakdown" aria-label="Stock by shop">
+                  <h4>Stock by shop</h4>
+                  {buildShopStockBreakdown(selectedProduct.id, stockRows, inventoryShops).map((shop) => (
+                    <p key={shop.shopId}>{shop.shopName}: {shop.quantity} units</p>
+                  ))}
+                </section>
+              )}
               {canManageStock && (
                 <form className="stock-adjustment-form" onSubmit={handleStockAdjustment}>
                   <h4>Adjust quantity</h4>
+                  {superAdmin && stockScopeShopId === 'all' ? (
+                    <label>Shop to adjust
+                      <select
+                        value={stockAdjustmentShopId}
+                        onChange={(event) => setStockAdjustmentShopId(event.target.value)}
+                        disabled={movementSaving}
+                      >
+                        <option value="">Choose a shop</option>
+                        {inventoryShops.map((shop) => (
+                          <option key={shop.id} value={shop.id}>{shop.name || 'Unnamed shop'}</option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : (
+                    <p>Stock location: {inventoryShops.find((shop) => shop.id === activeAdjustmentShopId)?.name
+                      || actor?.shop?.name
+                      || 'Selected shop'}</p>
+                  )}
                   <label>Type
                     <select value={stockForm.type} onChange={(event) => setStockForm({ ...stockForm, type: event.target.value })}>
                       <option>Restock/Add</option>
@@ -713,7 +852,7 @@ function UpdateProducts({ onAddProduct, actor }) {
                 </form>
               )}
 
-              {canManageStock && <StockTransferPanel product={selectedProduct} actor={actor} />}
+              {canManageStock && <StockTransferPanel product={transferProduct} actor={actor} />}
 
               {canManageStock && (
                 <div className="stock-history">
@@ -759,7 +898,7 @@ function UpdateProducts({ onAddProduct, actor }) {
         <ProductPrintDialog
           actor={{ ...printActor, permissions }}
           shops={printShops}
-          shopsLoading={printShopsLoading}
+          shopsLoading={false}
           shopsError={printShopsError}
           loading={printLoading}
           previewLoading={printPreviewLoading}

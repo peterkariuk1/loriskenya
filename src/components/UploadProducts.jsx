@@ -7,6 +7,7 @@ import { BsGenderAmbiguous } from "react-icons/bs";
 import { TbCategory } from "react-icons/tb";
 import { db } from "../../firebase/firebaseConfig";
 import { collection, addDoc, getDocs, query, where, Timestamp, serverTimestamp } from "firebase/firestore";
+import { isSuperAdmin, productPermissions } from "../utils/adminAccess.js";
 import axios from "axios";
 import { buildProductVector, VECTOR_VERSION } from "../utils/productVector.js";
 import { getImageFileName } from "../seo/seoData.js";
@@ -20,7 +21,7 @@ import {
 
 const BACKEND_URL = "https://loriskenya-backend.onrender.com/api";
 
-const UploadProducts = () => {
+const UploadProducts = ({ actor }) => {
   // Form state
   const [formData, setFormData] = useState({
     name: "",
@@ -47,6 +48,8 @@ const UploadProducts = () => {
     inStock: 0,
     outOfStock: 0
   });
+  const canViewStockStats = isSuperAdmin(actor?.profile)
+    || productPermissions(actor?.profile, actor?.shop).editStock;
   
   // Refs
   const fileInputRef = useRef(null);
@@ -59,15 +62,22 @@ const UploadProducts = () => {
         const productsRef = collection(db, "products");
         const productsSnapshot = await getDocs(productsRef);
         
-        // Count products
         const total = productsSnapshot.size;
-        
-        // Count in-stock products
-        const inStockQuery = query(productsRef, where("inStock", "==", true));
-        const inStockSnapshot = await getDocs(inStockQuery);
-        const inStockCount = inStockSnapshot.size;
-        
-        // Update stats
+        let inStockCount = 0;
+        if (isSuperAdmin(actor?.profile)) {
+          const inStockQuery = query(productsRef, where("inStock", "==", true));
+          const inStockSnapshot = await getDocs(inStockQuery);
+          inStockCount = inStockSnapshot.size;
+        } else if (productPermissions(actor?.profile, actor?.shop).editStock && actor?.shop?.id) {
+          const stockSnapshot = await getDocs(query(
+            collection(db, "shop_stock"),
+            where("shopId", "==", actor.shop.id)
+          ));
+          inStockCount = new Set(stockSnapshot.docs
+            .filter((stockDoc) => Number(stockDoc.data().quantity) > 0)
+            .map((stockDoc) => stockDoc.data().productId)).size;
+        }
+
         setProductStats({
           total,
           inStock: inStockCount,
@@ -79,7 +89,7 @@ const UploadProducts = () => {
     };
     
     fetchProductStats();
-  }, [uploadSuccess]); // Refresh stats after successful upload
+  }, [actor?.profile, actor?.shop, uploadSuccess]);
   
   // Handle input changes
   const handleChange = (e) => {
@@ -308,14 +318,18 @@ const UploadProducts = () => {
             <div className="stat-value">{productStats.total}</div>
             <div className="stat-label">Total Products</div>
           </div>
-          <div className="stat-card in-stock">
-            <div className="stat-value">{productStats.inStock}</div>
-            <div className="stat-label">In Stock</div>
-          </div>
-          <div className="stat-card out-of-stock">
-            <div className="stat-value">{productStats.outOfStock}</div>
-            <div className="stat-label">Out of Stock</div>
-          </div>
+          {canViewStockStats && (
+            <>
+              <div className="stat-card in-stock">
+                <div className="stat-value">{productStats.inStock}</div>
+                <div className="stat-label">{isSuperAdmin(actor?.profile) ? "Products in stock across all shops" : `Products in stock at ${actor?.shop?.name || "your shop"}`}</div>
+              </div>
+              <div className="stat-card out-of-stock">
+                <div className="stat-value">{productStats.outOfStock}</div>
+                <div className="stat-label">Out of stock</div>
+              </div>
+            </>
+          )}
         </div>
       </div>
       

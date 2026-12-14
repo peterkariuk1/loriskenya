@@ -18,10 +18,9 @@ export function printHtmlInIframe(
     iframe.style.position = "fixed";
     iframe.style.left = "-10000px";
     iframe.style.bottom = "0";
-    iframe.style.width = "1px";
-    iframe.style.height = "1px";
+    iframe.style.width = "100vw";
+    iframe.style.height = "100vh";
     iframe.style.border = "0";
-    iframe.style.opacity = "0";
     iframe.style.pointerEvents = "none";
 
     let settled = false;
@@ -65,7 +64,7 @@ export function printHtmlInIframe(
     loadTimer = setTimeout(() => {
       if (!settled) fail(new Error("The print view did not finish loading."));
     }, LOAD_TIMEOUT);
-    documentRef.body.appendChild(iframe);
     iframe.srcdoc = html;
+    documentRef.body.appendChild(iframe);
   });
 }

@@ -2,13 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
-  limit,
   orderBy,
   query,
   runTransaction,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
 } from "firebase/firestore";
 import {
@@ -42,6 +43,7 @@ import { isSuperAdmin } from "../utils/adminAccess.js";
 import "../styles/offerCards.css";
 import { REVIEW_URL } from "../utils/reviewConfig.js";
 import { shouldIncludeReviewLink } from "../utils/reviewLink.js";
+import RequestState from "./RequestState.js";
 import "../styles/sales.css";
 
 const paymentMethods = [
@@ -80,6 +82,8 @@ function Sales({ actor }) {
   const [paymentMethod, setPaymentMethod] = useState("cash");
   const [whatsappReceipt, setWhatsappReceipt] = useState(true);
   const [processing, setProcessing] = useState(false);
+  const [dataLoading, setDataLoading] = useState(true);
+  const [dataError, setDataError] = useState(null);
   const [message, setMessage] = useState(null);
   const [lastSale, setLastSale] = useState(null);
   const salesPageRef = useRef(null);
@@ -98,46 +102,62 @@ function Sales({ actor }) {
   }, []);
 
   const loadData = useCallback(async (requestedShopId = "") => {
-    let nextShops = [];
-    if (superAdmin) {
-      const shopsSnapshot = await getDocs(query(
-        collection(db, "shops"),
-        where("active", "==", true),
-      ));
-      nextShops = shopsSnapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
-      setShops(nextShops);
-    } else if (!superAdmin && actor?.shop) {
-      nextShops = [actor.shop];
-    }
+    setDataLoading(true);
+    setDataError(null);
+    try {
+      let nextShops = [];
+      if (superAdmin) {
+        const shopsSnapshot = await getDocs(query(
+          collection(db, "shops"),
+          where("active", "==", true),
+        ));
+        nextShops = shopsSnapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+        setShops(nextShops);
+      } else if (actor?.shop) {
+        nextShops = [actor.shop];
+      }
 
-    const shopId = requestedShopId
-      || actor?.shop?.id
-      || (superAdmin ? nextShops.find((shop) => shop.isMain)?.id || nextShops[0]?.id : "");
-    const [productSnapshot, customerSnapshot, stockSnapshot] = await Promise.all([
-      getDocs(query(collection(db, "products"), orderBy("name"))),
-      getDocs(query(collection(db, "users"), limit(500))),
-      shopId
-        ? getDocs(query(collection(db, "shop_stock"), where("shopId", "==", shopId)))
-        : Promise.resolve(null),
-    ]);
-    const rawProducts = productSnapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
-    const nextStockRows = stockSnapshot?.docs.map((item) => ({ id: item.id, ...item.data() })) || [];
-    setProducts(buildInventoryViewProducts(rawProducts, nextStockRows, {
-      actor: inventoryActor,
-      selectedShopId: shopId,
-    }));
-    setStockRows(nextStockRows);
-    setSelectedShopId(shopId);
-    setCustomers(customerSnapshot.docs
-      .map((item) => ({ id: item.id, ...item.data() }))
-      .filter((customer) => customer.role !== "admin"));
+      const shopId = requestedShopId
+        || actor?.shop?.id
+        || (superAdmin ? nextShops.find((shop) => shop.isMain)?.id || nextShops[0]?.id : "");
+      const [productSnapshot, customerSnapshot, stockSnapshot] = await Promise.all([
+        getDocs(query(collection(db, "products"), orderBy("name"))),
+        shopId
+          ? getDocs(query(collection(db, "pos_customers"), where("shopId", "==", shopId)))
+          : Promise.resolve(null),
+        shopId
+          ? getDocs(query(collection(db, "shop_stock"), where("shopId", "==", shopId)))
+          : Promise.resolve(null),
+      ]);
+      const rawProducts = productSnapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+      const nextStockRows = stockSnapshot?.docs.map((item) => ({ id: item.id, ...item.data() })) || [];
+      setProducts(buildInventoryViewProducts(rawProducts, nextStockRows, {
+        actor: inventoryActor,
+        selectedShopId: shopId,
+      }));
+      setStockRows(nextStockRows);
+      setSelectedShopId(shopId);
+      setCustomers(customerSnapshot?.docs.map((item) => {
+        const data = item.data();
+        const [firstName = "", ...nameParts] = String(data.name || "").trim().split(/\s+/);
+        return {
+          id: item.id,
+          ...data,
+          firstName,
+          secondName: nameParts.join(" "),
+          whatsappNumber: data.phone || "",
+        };
+      }) || []);
+    } catch (error) {
+      console.error("Unable to load POS data:", error);
+      setDataError(error);
+    } finally {
+      setDataLoading(false);
+    }
   }, [actor?.shop, inventoryActor, superAdmin]);
 
   useEffect(() => {
-    loadData("").catch((error) => {
-      console.error("Unable to load POS data:", error);
-      setMessage({ type: "error", text: "Unable to load products and customers." });
-    });
+    loadData("");
   }, [loadData]);
 
   const categories = useMemo(
@@ -239,20 +259,36 @@ function Sales({ actor }) {
     }
     const [firstName = "", ...rest] = newCustomerName.trim().split(/\s+/);
     try {
-      const customerRef = doc(db, "users", `client_${normalizedPhone.slice(1)}`);
-      await setDoc(customerRef, {
-        uid: customerRef.id,
+      const shop = shops.find((item) => item.id === selectedShopId) || actor?.shop;
+      const creatorId = auth.currentUser?.uid;
+      if (!selectedShopId || !shop || !creatorId) {
+        throw new Error("Choose a shop and verify your sign-in before registering a customer.");
+      }
+      const customerRef = doc(db, "pos_customers", `${selectedShopId}__${normalizedPhone}`);
+      const existingCustomer = await getDoc(customerRef);
+      const name = [firstName, ...rest].filter(Boolean).join(" ") || "POS customer";
+      if (existingCustomer.exists()) {
+        await updateDoc(customerRef, { name, updatedAt: serverTimestamp() });
+      } else {
+        await setDoc(customerRef, {
+          shopId: selectedShopId,
+          shopName: shop.name || "Unnamed shop",
+          name,
+          phone: normalizedPhone,
+          createdBy: creatorId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      const customer = {
+        id: customerRef.id,
+        shopId: selectedShopId,
+        name,
         firstName,
         secondName: rest.join(" "),
-        whatsappNumber: normalizedPhone,
         phone: normalizedPhone,
-        role: "customer",
-        source: "internal-client",
-        loyaltyPoints: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      }, { merge: true });
-      const customer = { id: customerRef.id, firstName, secondName: rest.join(" "), whatsappNumber: normalizedPhone };
+        whatsappNumber: normalizedPhone,
+      };
       setCustomers((current) => [...current.filter((item) => item.id !== customer.id), customer]);
       setSelectedCustomer(customer);
       setNewCustomerName("");
@@ -436,7 +472,7 @@ function Sales({ actor }) {
       console.error("Unable to complete POS sale:", error);
       setMessage({ type: "error", text: error.message || "Sale could not be completed." });
       // Show the latest prices and stock so the cashier can review and retry.
-      loadData().catch((loadError) => console.error("Unable to reload POS data:", loadError));
+      loadData(selectedShopId);
     } finally {
       setProcessing(false);
     }
@@ -513,7 +549,7 @@ function Sales({ actor }) {
                     setMessage(null);
                     loadData(event.target.value).catch((error) => {
                       console.error("Unable to load selected-shop POS stock:", error);
-                      setMessage({ type: "error", text: `Could not load this shop's stock (${error.code || "unknown error"}).` });
+                      setMessage({ type: "error", text: `Could not change the POS shop (${error.code || error.message || "unknown error"}).` });
                     });
                   }}
                   disabled={processing}
@@ -526,7 +562,17 @@ function Sales({ actor }) {
             <div className="sales-categories">{categories.map((item) => <button type="button" className={category === item ? "active" : ""} key={item} onClick={() => setCategory(item)}>{item === "all" ? "All" : item}</button>)}</div>
           </div>
           <div className="sales-product-grid">
-            {visibleProducts.map((product) => {
+            {dataError || dataLoading || products.length === 0 || visibleProducts.length === 0 ? (
+              <RequestState
+                loading={dataLoading}
+                error={dataError}
+                isEmpty={!dataLoading && !dataError}
+                resource="POS products, stock, and customers"
+                loadingMessage="Loading products and this shop's stock..."
+                emptyMessage={products.length === 0 ? "No products are available for sale." : "No products match this search."}
+                onRetry={() => loadData(selectedShopId)}
+              />
+            ) : visibleProducts.map((product) => {
               const stock = getStock(product);
               return <button type="button" className="sales-product-card" key={product.id} onClick={() => addProduct(product)} disabled={stock < 1}>
                 <span className="sales-product-image">{product.image ? <img src={product.image} alt="" /> : "No image"}</span>
@@ -539,6 +585,7 @@ function Sales({ actor }) {
           <h3><FiShoppingCart /> Current Sale</h3>
           <div className="customer-field"><label htmlFor="pos-phone">Customer WhatsApp / phone</label><input id="pos-phone" inputMode="numeric" maxLength={10} value={phone} onChange={handlePhoneChange} placeholder="Use 07... or 01..." /><small>Enter exactly 10 digits starting with 07 or 01.</small>
             {matchingCustomers.length > 0 && <div className="customer-suggestions">{matchingCustomers.map((customer) => <button type="button" key={customer.id} onClick={() => selectCustomer(customer)}>{customer.firstName} {customer.secondName || customer.lastName || ""}<small>{customer.whatsappNumber || customer.phone}</small></button>)}</div>}
+            {!dataLoading && !dataError && customers.length === 0 && <small>No customers yet for {shops.find((shop) => shop.id === selectedShopId)?.name || actor?.shop?.name || "this shop"}. Add the first customer by entering their phone above.</small>}
             {phone && !selectedCustomer && matchingCustomers.length === 0 && <div className="new-customer"><input value={newCustomerName} onChange={(event) => setNewCustomerName(event.target.value)} placeholder="Optional customer name" /><button type="button" onClick={registerCustomer}>Register customer</button><small>Or continue as a walk-in.</small></div>}
           </div>
           {cart.length === 0 ? <p className="empty-sale">Add products to begin.</p> : pricing.lines.map((line) => {

@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
-import { collection, getDocs, orderBy, query } from "firebase/firestore";
+import { useCallback, useEffect, useState } from "react";
+import { collection, getDocs, orderBy, query, where } from "firebase/firestore";
 import { FiMessageCircle, FiRefreshCw } from "react-icons/fi";
 import { db } from "../../firebase/firebaseConfig";
+import { isSuperAdmin } from "../utils/adminAccess.js";
+import RequestState from "./RequestState.js";
 import { toWhatsAppPhone } from "../utils/phone";
 import { formatReceiptItems, getReceiptGreeting, getReceiptOfferLine, getSaleDiscountAmount } from "../utils/receipt.js";
 import { REVIEW_URL } from "../utils/reviewConfig.js";
@@ -26,30 +28,35 @@ const createMessage = (sale, includeReviewLink = false) => {
   return `${getReceiptGreeting(sale.customerName)} thank you for shopping with Loris Kenya! Your receipt ${sale.receiptNumber} is ready.\n\nItems: ${items}${discountLine}\nTotal: ${formatPrice(sale.total)}${reviewLine}`;
 };
 
-function AllSales() {
+function AllSales({ actor }) {
   const [sales, setSales] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(null);
+  const superAdmin = isSuperAdmin(actor?.profile);
 
-  const loadSales = async () => {
+  const loadSales = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
-      const snapshot = await getDocs(query(collection(db, "orders"), orderBy("createdAt", "desc")));
-      setSales(snapshot.docs
-        .map((sale) => ({ id: sale.id, ...sale.data() }))
-        .filter((sale) => sale.orderMethod === "pos"));
-      setError("");
+      const shopId = actor?.shop?.id;
+      if (!superAdmin && !shopId) throw new Error("Your assigned shop could not be verified.");
+      const snapshot = await getDocs(query(
+        collection(db, "orders"),
+        ...(!superAdmin ? [where("shopId", "==", shopId), where("orderMethod", "==", "pos")] : [where("orderMethod", "==", "pos")]),
+        orderBy("createdAt", "desc")
+      ));
+      setSales(snapshot.docs.map((sale) => ({ id: sale.id, ...sale.data() })));
     } catch (loadError) {
       console.error("Unable to load sales:", loadError);
-      setError("Unable to load sales history.");
+      setError(loadError);
     } finally {
       setLoading(false);
     }
-  };
+  }, [actor?.shop?.id, superAdmin]);
 
   useEffect(() => {
     loadSales();
-  }, []);
+  }, [loadSales]);
 
   const openWhatsApp = async (sale) => {
     if (!sale.customerPhone) return;
@@ -70,8 +77,17 @@ function AllSales() {
         <div><h2>All Sales</h2><p>Review completed point-of-sale transactions and receipts.</p></div>
         <button type="button" className="sales-refresh-button" onClick={loadSales}><FiRefreshCw /> Refresh</button>
       </div>
-      {error && <div className="sales-message error">{error}</div>}
-      {loading ? <p>Loading sales...</p> : sales.length === 0 ? <p>No POS sales recorded yet.</p> : (
+      {error || loading || sales.length === 0 ? (
+        <RequestState
+          loading={loading}
+          error={error}
+          isEmpty={sales.length === 0}
+          resource="sales history"
+          loadingMessage="Loading sales..."
+          emptyMessage={`No sales yet${actor?.shop?.name ? ` for ${actor.shop.name}` : ""}.`}
+          onRetry={loadSales}
+        />
+      ) : (
         <div className="sales-history-table">
           <table>
             <thead><tr><th>Receipt</th><th>Date</th><th>Customer</th><th>Payment</th><th>Total</th><th>Receipt</th></tr></thead>

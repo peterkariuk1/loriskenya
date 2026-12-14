@@ -1,12 +1,14 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import "../styles/adminOrder.css";
 import { db } from "../../firebase/firebaseConfig";
-import { collection, query, getDocs, updateDoc, doc, orderBy, Timestamp } from "firebase/firestore";
+import { collection, query, getDocs, updateDoc, doc, orderBy, Timestamp, where } from "firebase/firestore";
 import { BiSearch, BiExport, BiRefresh, BiX } from "react-icons/bi";
 import { FaBox, FaCheckCircle, FaTruck, FaPhoneAlt } from "react-icons/fa";
 import { MdEmail, MdLocationOn } from "react-icons/md";
+import { isSuperAdmin } from "../utils/adminAccess.js";
+import RequestState from "./RequestState.js";
 
-const AdminOrders = () => {
+const AdminOrders = ({ actor }) => {
   const [activeTab, setActiveTab] = useState("ongoing");
   const [searchQuery, setSearchQuery] = useState("");
   const [sortOrder, setSortOrder] = useState("newest");
@@ -28,12 +30,19 @@ const AdminOrders = () => {
     cancelled: { bg: "#fff1f0", text: "#cf1322", icon: <BiX /> },
   };
   
-  const fetchOrders = async () => {
+  const fetchOrders = useCallback(async () => {
     try {
       setLoading(true);
       
+      setError(null);
       const ordersRef = collection(db, "orders");
-      const q = query(ordersRef, orderBy("createdAt", "desc"));
+      const shopId = actor?.shop?.id;
+      if (!isSuperAdmin(actor?.profile) && !shopId) throw new Error("Your assigned shop could not be verified.");
+      const q = query(
+        ordersRef,
+        ...(!isSuperAdmin(actor?.profile) ? [where("handledByShopId", "==", shopId)] : []),
+        orderBy("createdAt", "desc")
+      );
       const querySnapshot = await getDocs(q);
       
       const ongoing = [];
@@ -83,16 +92,16 @@ const AdminOrders = () => {
       setDeliveredOrders(delivered);
     } catch (err) {
       console.error("Error fetching orders:", err);
-      setError("Failed to load orders. Please try again.");
+      setError(err);
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  };
+  }, [actor?.profile, actor?.shop?.id]);
   
   useEffect(() => {
     fetchOrders();
-  }, []);
+  }, [fetchOrders]);
   
   const handleSearch = (order) => {
     if (!searchQuery) return true;
@@ -363,16 +372,8 @@ const AdminOrders = () => {
         </div>
       )}
       
-      {loading ? (
-        <div className="loading-container">
-          <div className="loader"></div>
-          <p>Loading orders...</p>
-        </div>
-      ) : error ? (
-        <div className="error-container">
-          <p>{error}</p>
-          <button onClick={refreshOrders}>Try Again</button>
-        </div>
+      {loading || error ? (
+        <RequestState loading={loading} error={error} resource="orders" loadingMessage="Loading orders..." onRetry={refreshOrders} />
       ) : orders.length === 0 ? (
         <div className="empty-orders">
           {searchQuery || filterStatus !== "all" ? (

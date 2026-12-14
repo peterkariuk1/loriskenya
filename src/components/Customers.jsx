@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import '../styles/customers.css';
 import {
   collection,
+  getDoc,
   getDocs,
   query,
   serverTimestamp,
@@ -13,6 +14,8 @@ import {
 import { db } from '../../firebase/firebaseConfig';
 import { normalizeKenyanPhone } from '../utils/phone';
 import { normalizeCustomerPhone, validateCustomerPhoneInput } from '../utils/customerPhone.js';
+import { isSuperAdmin } from '../utils/adminAccess.js';
+import RequestState from './RequestState.js';
 import {
   FiArrowDown,
   FiArrowUp,
@@ -75,7 +78,7 @@ const getDateRange = (period, monthValue, dayValue, yearValue, startValue, endVa
 
 const isEligibleOrder = (order) => order.status !== 'cancelled' && order.status !== 'refunded';
 
-function Customers() {
+function Customers({ actor }) {
   const today = new Date();
   const [customers, setCustomers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -106,13 +109,24 @@ function Customers() {
     [period, monthValue, dayValue, yearValue, startValue, endValue]
   );
 
-  const loadCustomers = async () => {
+  const loadCustomers = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
-      const [usersSnapshot, ordersSnapshot] = await Promise.all([
-        getDocs(collection(db, 'users')),
-        getDocs(collection(db, 'orders'))
+      const shopId = actor?.shop?.id;
+      const superAdmin = isSuperAdmin(actor?.profile);
+      if (!superAdmin && !shopId) throw new Error('Your assigned shop could not be verified.');
+      const [customersSnapshot, ordersSnapshot] = await Promise.all([
+        superAdmin
+          ? getDocs(collection(db, 'pos_customers'))
+          : getDocs(query(collection(db, 'pos_customers'), where('shopId', '==', shopId))),
+        superAdmin
+          ? getDocs(collection(db, 'orders'))
+          : getDocs(query(
+            collection(db, 'orders'),
+            where('shopId', '==', shopId),
+            where('orderMethod', '==', 'pos')
+          ))
       ]);
 
       const ordersData = ordersSnapshot.docs.map((orderDoc) => ({
@@ -127,24 +141,34 @@ function Customers() {
         }
         return result;
       }, {});
+      const ordersByPhone = ordersData.reduce((result, order) => {
+        const phone = normalizeCustomerPhone(order.customerPhone || '');
+        if (phone) result[phone] = [...(result[phone] || []), order];
+        return result;
+      }, {});
 
-      const customerData = usersSnapshot.docs
-        .filter((userDoc) => userDoc.data().role !== 'admin')
-        .map((userDoc) => {
-          const data = userDoc.data();
-          const customerOrders = ordersByUser[userDoc.id] || [];
+      const customerData = customersSnapshot.docs.map((customerDoc) => {
+          const data = customerDoc.data();
+          const [firstName = '', ...nameParts] = String(data.name || '').trim().split(/\s+/);
+          const secondName = nameParts.join(' ');
+          const normalizedPhone = normalizeCustomerPhone(data.phone || '');
+          const customerOrders = [...new Map([
+            ...(ordersByUser[customerDoc.id] || []),
+            ...(ordersByPhone[normalizedPhone] || []),
+          ].map((order) => [order.id, order])).values()];
           const eligibleOrders = customerOrders.filter(isEligibleOrder);
           const lifetimeValue = eligibleOrders.reduce((sum, order) => sum + (Number(order.total) || 0), 0);
           const joinDate = toDate(data.createdAt) || new Date(0);
-              const storedPhone = normalizeKenyanPhone(data.whatsappNumber || data.phone || '')
-            || data.whatsappNumber || data.phone || '';
+          const storedPhone = normalizedPhone || data.phone || '';
           const loyaltyPoints = Number.isFinite(Number(data.loyaltyPoints))
             ? Number(data.loyaltyPoints)
             : Math.floor(lifetimeValue / 100);
 
           return {
-            id: userDoc.id,
+            id: customerDoc.id,
             ...data,
+            firstName,
+            secondName,
             whatsappNumber: storedPhone,
             joinDate,
             orders: customerOrders.sort((a, b) => (b.date || 0) - (a.date || 0)),
@@ -157,15 +181,15 @@ function Customers() {
       setCustomers(customerData);
     } catch (loadError) {
       console.error('Error fetching customers:', loadError);
-      setError('Failed to load customer data. Please try again.');
+      setError(loadError);
     } finally {
       setLoading(false);
     }
-  };
+  }, [actor?.profile, actor?.shop?.id]);
 
   useEffect(() => {
     loadCustomers();
-  }, []);
+  }, [loadCustomers]);
 
   const customersWithPeriodMetrics = useMemo(() => customers.map((customer) => {
     const periodOrders = customer.orders.filter((order) => {
@@ -275,51 +299,31 @@ function Customers() {
       setEditCustomerMessage({ type: 'error', text: 'Enter a valid Kenyan WhatsApp number, for example 0712345678.' });
       return;
     }
-
-    const updates = {};
-    ['firstName', 'secondName', 'lastName'].forEach((field) => {
-      const nextValue = (editCustomerForm[field] || '').trim();
-      if (nextValue !== (selectedCustomer[field] || '')) updates[field] = nextValue;
-    });
-    const currentPhone = normalizeKenyanPhone(selectedCustomer.whatsappNumber || selectedCustomer.phone || '');
-    if (normalizedPhone !== currentPhone) {
-      const duplicateCustomer = customers.find((customer) => (
-        customer.id !== selectedCustomer.id
-        && normalizeCustomerPhone(customer.whatsappNumber || customer.phone || '') === normalizedPhone
-      ));
-      if (duplicateCustomer) {
-        setEditCustomerMessage({
-          type: 'duplicate',
-          text: `A client with this number already exists: ${duplicateCustomer.firstName || 'Unnamed client'}.`
-        });
-        return;
-      }
-      try {
-        const existingSnapshot = await getDocs(query(
-          collection(db, 'users'),
-          where('whatsappNumber', '==', normalizedPhone)
-        ));
-        if (existingSnapshot.docs.some((customerDoc) => customerDoc.id !== selectedCustomer.id)) {
-          setEditCustomerMessage({ type: 'duplicate', text: 'A client with this WhatsApp number already exists.' });
-          return;
-        }
-      } catch (lookupError) {
-        console.error('Error checking customer phone:', lookupError);
-        setEditCustomerMessage({ type: 'error', text: `Could not verify this phone number (${lookupError.code || 'unknown-error'}).` });
-        return;
-      }
-      updates.whatsappNumber = normalizedPhone;
-      updates.phone = normalizedPhone;
+    const storedPhone = normalizeCustomerPhone(selectedCustomer.phone || selectedCustomer.whatsappNumber || '');
+    if (normalizedPhone !== storedPhone) {
+      setEditCustomerMessage({ type: 'error', text: 'A customer phone number is part of its shop-specific record ID and cannot be changed here.' });
+      return;
     }
-    if (!Object.keys(updates).length) {
+
+    const firstName = (editCustomerForm.firstName || '').trim();
+    const secondName = (editCustomerForm.secondName || '').trim();
+    const name = [firstName, secondName].filter(Boolean).join(' ');
+    if (!name || name.length > 120) {
+      setEditCustomerMessage({ type: 'error', text: 'Enter a customer name no longer than 120 characters.' });
+      return;
+    }
+    if (name === selectedCustomer.name) {
       setEditCustomerMessage({ type: 'success', text: 'No changes to save.' });
       return;
     }
 
     try {
       setEditCustomerSaving(true);
-      await updateDoc(doc(db, 'users', selectedCustomer.id), updates);
-      const updatedCustomer = { ...selectedCustomer, ...updates, whatsappNumber: normalizedPhone };
+      await updateDoc(doc(db, 'pos_customers', selectedCustomer.id), {
+        name,
+        updatedAt: serverTimestamp(),
+      });
+      const updatedCustomer = { ...selectedCustomer, name, firstName, secondName };
       setSelectedCustomer(updatedCustomer);
       setCustomers((current) => current.map((customer) => (
         customer.id === updatedCustomer.id ? updatedCustomer : customer
@@ -327,7 +331,6 @@ function Customers() {
       setEditCustomerForm({
         firstName: updatedCustomer.firstName || '',
         secondName: updatedCustomer.secondName || '',
-        lastName: updatedCustomer.lastName || '',
         whatsappNumber: updatedCustomer.whatsappNumber || updatedCustomer.phone || ''
       });
       setEditCustomerMessage({ type: 'success', text: 'Customer details saved.' });
@@ -365,33 +368,39 @@ function Customers() {
 
     try {
       setSaving(true);
-      const existingSnapshot = await getDocs(query(
-        collection(db, 'users'),
-        where('whatsappNumber', '==', normalizedPhone)
+      const shopId = actor?.shop?.id;
+      const creatorId = actor?.firebaseUser?.uid;
+      if (!shopId || !creatorId) throw new Error('Your assigned shop or sign-in could not be verified.');
+      const duplicate = customers.find((customer) => (
+        normalizeCustomerPhone(customer.phone || customer.whatsappNumber || '') === normalizedPhone
       ));
-      if (!existingSnapshot.empty) {
+      if (duplicate) {
         setFormMessage({ type: 'duplicate', text: 'A client with this WhatsApp number already exists.' });
         return;
       }
 
-      const clientId = `client_${normalizedPhone.slice(1)}`;
-      await setDoc(doc(db, 'users', clientId), {
-        uid: clientId,
-        firstName: clientForm.firstName.trim(),
-        secondName: clientForm.secondName.trim(),
-        whatsappNumber: normalizedPhone,
+      const clientId = `${shopId}__${normalizedPhone}`;
+      const customerRef = doc(db, 'pos_customers', clientId);
+      const existingSnapshot = await getDoc(customerRef);
+      if (existingSnapshot.exists()) {
+        setFormMessage({ type: 'duplicate', text: 'A client with this WhatsApp number already exists.' });
+        return;
+      }
+      const name = [clientForm.firstName.trim(), clientForm.secondName.trim()].filter(Boolean).join(' ');
+      await setDoc(customerRef, {
+        shopId,
+        shopName: actor.shop.name || 'Unnamed shop',
+        name,
         phone: normalizedPhone,
-        role: 'customer',
-        source: 'internal-client',
-        loyaltyPoints: 0,
+        createdBy: creatorId,
         createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
+        updatedAt: serverTimestamp(),
       });
       await loadCustomers();
       closeOverlays();
     } catch (saveError) {
       console.error('Error creating client:', saveError);
-      setFormMessage({ type: 'error', text: 'The client could not be created. Please try again.' });
+      setFormMessage({ type: 'error', text: `The client could not be created (${saveError.code || saveError.message || 'unknown error'}).` });
     } finally {
       setSaving(false);
     }
@@ -412,21 +421,6 @@ function Customers() {
     setFormMessage(validation.valid ? null : { type: 'error', text: validation.message });
   };
 
-  const handleEditCustomerPhoneChange = (event) => {
-    const nextValue = event.target.value;
-    const validation = validateCustomerPhoneInput(nextValue);
-    if (!validation.valid && (
-      !/^\d*$/.test(nextValue) || nextValue.length > 10
-      || nextValue[0] !== '0'
-      || (nextValue.length > 1 && !['1', '7'].includes(nextValue[1]))
-    )) {
-      setEditCustomerMessage({ type: 'error', text: validation.message });
-      return;
-    }
-    setEditCustomerForm({ ...editCustomerForm, whatsappNumber: nextValue });
-    setEditCustomerMessage(validation.valid ? null : { type: 'error', text: validation.message });
-  };
-
   const formatCurrency = (value) => `KSh ${Math.round(value || 0).toLocaleString('en-KE')}`;
   const formatDate = (value) => value && value.getTime() > 0
     ? value.toLocaleDateString('en-KE', { day: 'numeric', month: 'short', year: 'numeric' })
@@ -444,9 +438,11 @@ function Customers() {
           <p>Manage client records and purchase activity.</p>
         </div>
         <div className="header-actions">
-          <button className="add-client-button" onClick={() => setShowAddClient(true)}>
-            <FiPlus /> Add Client
-          </button>
+          {actor?.shop?.id && !isSuperAdmin(actor?.profile) && (
+            <button className="add-client-button" onClick={() => setShowAddClient(true)}>
+              <FiPlus /> Add Client
+            </button>
+          )}
           <div className="search-container">
             <FiSearch className="search-icon" />
             <input
@@ -502,12 +498,18 @@ function Customers() {
         <div className="stat-card"><div className="stat-icon loyalty-icon"><FiCheckCircle /></div><div className="stat-details"><h3>Avg. Lifetime Value</h3><p>{formatCurrency(summary.averageLifetimeValue)}</p></div></div>
       </div>
 
-      {loading ? (
-        <div className="loading-state"><div className="spinner" /><p>Loading client data...</p></div>
-      ) : error ? (
-        <div className="error-state"><p>{error}</p></div>
-      ) : filteredCustomers.length === 0 ? (
-        <div className="empty-state"><FiUser size={48} /><h3>No clients found</h3><p>Try adjusting your search or reporting filters.</p></div>
+      {loading || error || filteredCustomers.length === 0 ? (
+        <RequestState
+          loading={loading}
+          error={error}
+          isEmpty={filteredCustomers.length === 0}
+          resource="customers"
+          loadingMessage="Loading customer data..."
+          emptyMessage={customers.length === 0
+            ? `No customers yet${actor?.shop?.name ? ` for ${actor.shop.name}` : ""}. Add your first customer from the POS.`
+            : "No customers match your current search or reporting filters."}
+          onRetry={loadCustomers}
+        />
       ) : (
         <div className="customers-table-container">
           <table className="customers-table">
@@ -548,7 +550,8 @@ function Customers() {
                 <input id="edit-customer-second-name" value={editCustomerForm.secondName || ''} onChange={(event) => setEditCustomerForm({ ...editCustomerForm, secondName: event.target.value })} />
                 {selectedCustomer.lastName && <><label htmlFor="edit-customer-last-name">Last name</label><input id="edit-customer-last-name" value={editCustomerForm.lastName || ''} onChange={(event) => setEditCustomerForm({ ...editCustomerForm, lastName: event.target.value })} /></>}
                 <label htmlFor="edit-customer-phone">WhatsApp / phone</label>
-                <input id="edit-customer-phone" inputMode="numeric" maxLength={10} value={editCustomerForm.whatsappNumber || ''} onChange={handleEditCustomerPhoneChange} onBlur={() => { const validation = validateCustomerPhoneInput(editCustomerForm.whatsappNumber); if (!validation.valid) setEditCustomerMessage({ type: 'error', text: validation.message }); }} />
+                <input id="edit-customer-phone" inputMode="numeric" maxLength={10} value={editCustomerForm.whatsappNumber || ''} disabled />
+                <small>Phone numbers are part of shop-specific customer IDs and cannot be changed here.</small>
                 {editCustomerMessage && <div className={`form-message ${editCustomerMessage.type}`} role="alert">{editCustomerMessage.text}</div>}
                 <button type="submit" className="save-client-btn" disabled={editCustomerSaving}>{editCustomerSaving ? 'Saving...' : 'Save changes'}</button>
               </form>

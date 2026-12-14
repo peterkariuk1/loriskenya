@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   FiDollarSign, FiShoppingCart, FiUsers, FiPackage,
   FiArrowRight, FiEye, FiAlertCircle, FiCalendar, FiLoader, FiRefreshCw
@@ -7,6 +7,7 @@ import { db } from '../../firebase/firebaseConfig';
 import { collection, getDocs, limit, onSnapshot, orderBy, query, Timestamp, where } from 'firebase/firestore';
 import { buildInventoryViewProducts } from '../utils/shopInventory.js';
 import { aggregateTodayPosSales, nairobiDayBounds } from '../utils/todayPosSales.js';
+import RequestState from './RequestState.js';
 import '../styles/dashboard.css';
 
 const Dashboard = ({ onNavigateToTab, actor }) => {
@@ -32,15 +33,22 @@ const Dashboard = ({ onNavigateToTab, actor }) => {
   const [salesError, setSalesError] = useState(null);
   const [salesUpdatedAt, setSalesUpdatedAt] = useState(null);
   const [stockMovements, setStockMovements] = useState([]);
+  const [movementsLoading, setMovementsLoading] = useState(true);
   const [movementsError, setMovementsError] = useState(null);
+  const [recentOrdersLoading, setRecentOrdersLoading] = useState(true);
+  const [recentOrdersError, setRecentOrdersError] = useState(null);
+  const [activityRetry, setActivityRetry] = useState(0);
 
-  const refreshTodaySales = async () => {
+  const refreshTodaySales = useCallback(async () => {
     setSalesLoading(true);
     setSalesError(null);
     try {
       const { start, end } = nairobiDayBounds();
+      const shopId = actor?.shop?.id;
+      if (!superAdmin && !shopId) throw new Error('Your assigned shop could not be verified.');
       const snapshot = await getDocs(query(
         collection(db, 'orders'),
+        ...(!superAdmin ? [where('shopId', '==', shopId), where('orderMethod', '==', 'pos')] : []),
         where('createdAt', '>=', Timestamp.fromDate(start)),
         where('createdAt', '<', Timestamp.fromDate(end))
       ));
@@ -49,11 +57,11 @@ const Dashboard = ({ onNavigateToTab, actor }) => {
       setSalesUpdatedAt(new Date());
     } catch (err) {
       console.error('Error fetching POS sales today:', err);
-      setSalesError('Could not load today’s POS sales. Refresh to try again.');
+      setSalesError(err);
     } finally {
       setSalesLoading(false);
     }
-  };
+  }, [actor?.shop?.id, superAdmin]);
 
   // Get formatted date for the header
   const getCurrentDate = () => {
@@ -63,8 +71,25 @@ const Dashboard = ({ onNavigateToTab, actor }) => {
 
   useEffect(() => {
     refreshTodaySales();
-    const recentOrdersQuery = query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(5));
+    const shopId = actor?.shop?.id;
+    if (!superAdmin && !shopId) {
+      setRecentOrders([]);
+      setRecentOrdersLoading(false);
+      setRecentOrdersError(new Error('Your assigned shop could not be verified.'));
+      setMovementsError(new Error('Your assigned shop could not be verified.'));
+      setMovementsLoading(false);
+      return undefined;
+    }
+    setRecentOrdersLoading(true);
+    const recentOrdersQuery = query(
+      collection(db, 'orders'),
+      ...(!superAdmin ? [where('shopId', '==', shopId), where('orderMethod', '==', 'pos')] : []),
+      orderBy('createdAt', 'desc'),
+      limit(5)
+    );
     const unsubscribeRecentOrders = onSnapshot(recentOrdersQuery, (snapshot) => {
+      setRecentOrdersError(null);
+      setRecentOrdersLoading(false);
       setRecentOrders(snapshot.docs.map((orderDoc) => {
         const order = { id: orderDoc.id, ...orderDoc.data() };
         const status = order.status || 'confirmed';
@@ -78,162 +103,170 @@ const Dashboard = ({ onNavigateToTab, actor }) => {
       }));
     }, (err) => {
       console.error('Error listening for recent orders:', err);
+      setRecentOrdersError(err);
+      setRecentOrdersLoading(false);
     });
 
+    setMovementsLoading(true);
+    setMovementsError(null);
     getDocs(query(
       collection(db, 'stock_movements'),
-      ...(!superAdmin && actor?.shop?.id ? [where('shopId', '==', actor.shop.id)] : []),
+      ...(!superAdmin ? [where('shopId', '==', shopId)] : []),
       orderBy('createdAt', 'desc'),
       limit(10)
     ))
-      .then((snapshot) => setStockMovements(snapshot.docs.map((item) => ({ id: item.id, ...item.data() }))))
+      .then((snapshot) => {
+        setStockMovements(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
+        setMovementsError(null);
+      })
       .catch((err) => {
         console.error('Error fetching stock movements:', err);
-        setMovementsError('Could not load recent stock movements.');
-      });
+        setMovementsError(err);
+      })
+      .finally(() => setMovementsLoading(false));
     return unsubscribeRecentOrders;
-  }, [actor?.shop?.id, superAdmin]);
+  }, [activityRetry, actor?.shop?.id, refreshTodaySales, superAdmin]);
 
-  useEffect(() => {
-    const fetchDashboardData = async () => {
-      try {
-        setLoading(true);
+  const fetchDashboardData = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const shopId = actor?.shop?.id;
+      if (!superAdmin && !shopId) throw new Error('Your assigned shop could not be verified.');
 
-        // Fetch order data for revenue and order count
-        const ordersSnapshot = await getDocs(collection(db, 'orders'));
-        const ordersData = ordersSnapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
-        })).sort((first, second) => {
-          const firstDate = first.createdAt?.toDate ? first.createdAt.toDate().getTime() : new Date(first.createdAt || 0).getTime();
-          const secondDate = second.createdAt?.toDate ? second.createdAt.toDate().getTime() : new Date(second.createdAt || 0).getTime();
-          return secondDate - firstDate;
-        });
+      const orderRequests = superAdmin
+        ? [getDocs(collection(db, 'orders'))]
+        : [
+          getDocs(query(
+            collection(db, 'orders'),
+            where('shopId', '==', shopId),
+            where('orderMethod', '==', 'pos')
+          )),
+          ...(actor?.shop?.permissions?.orders === true
+            ? [getDocs(query(collection(db, 'orders'), where('handledByShopId', '==', shopId)))]
+            : []),
+        ];
+      const [orderSnapshots, customerProfileSnapshot, customersSnapshot, productsSnapshot, stockSnapshot] = await Promise.all([
+        Promise.all(orderRequests),
+        superAdmin
+          ? getDocs(query(collection(db, 'users'), where('role', '==', 'customer')))
+          : Promise.resolve(null),
+        superAdmin
+          ? getDocs(collection(db, 'pos_customers'))
+          : getDocs(query(collection(db, 'pos_customers'), where('shopId', '==', shopId))),
+        getDocs(query(collection(db, 'products'))),
+        superAdmin
+          ? Promise.resolve(null)
+          : getDocs(query(collection(db, 'shop_stock'), where('shopId', '==', shopId))),
+      ]);
+      const ordersData = [...new Map(orderSnapshots.flatMap((snapshot) => (
+        snapshot.docs.map((orderDoc) => [orderDoc.id, { id: orderDoc.id, ...orderDoc.data() }])
+      ))).values()].sort((first, second) => {
+        const firstDate = first.createdAt?.toDate ? first.createdAt.toDate().getTime() : new Date(first.createdAt || 0).getTime();
+        const secondDate = second.createdAt?.toDate ? second.createdAt.toDate().getTime() : new Date(second.createdAt || 0).getTime();
+        return secondDate - firstDate;
+      });
+      const totalRevenue = ordersData.reduce((sum, order) => sum + (parseFloat(order.total) || 0), 0);
+      const customersData = customersSnapshot.docs.map((customerDoc) => ({
+        id: customerDoc.id,
+        ...customerDoc.data(),
+      }));
+      const customerProfiles = customerProfileSnapshot?.docs.map((customerDoc) => ({
+        id: customerDoc.id,
+        ...customerDoc.data(),
+      })) || [];
 
-        // Calculate revenue from orders
-        const totalRevenue = ordersData.reduce((sum, order) => {
-          return sum + (parseFloat(order.total) || 0);
-        }, 0);
-
-        // Fetch customers
-        const customersQuery = query(
-          collection(db, 'users'),
-          where('role', '==', 'customer')
-        );
-        const customersSnapshot = await getDocs(customersQuery);
-        const customersCount = customersSnapshot.size;
-
-        // Fetch products
-        const productsQuery = query(collection(db, 'products'));
-        const productsSnapshot = await getDocs(productsQuery);
-        const productsData = productsSnapshot.docs.map(doc => ({
+      const productsData = productsSnapshot.docs.map(doc => ({
           id: doc.id,
           ...doc.data()
         }));
-        const productsCount = productsSnapshot.size;
-        const stockSnapshot = !superAdmin && actor?.shop?.id
-          ? await getDocs(query(
-            collection(db, 'shop_stock'),
-            where('shopId', '==', actor.shop.id)
-          ))
-          : null;
-        const inventoryProducts = buildInventoryViewProducts(
-          productsData,
-          stockSnapshot?.docs.map((stockDoc) => ({ id: stockDoc.id, ...stockDoc.data() })) || [],
-          { actor: inventoryActor, selectedShopId: 'all' }
-        );
+      const productsCount = productsSnapshot.size;
+      const inventoryProducts = buildInventoryViewProducts(
+        productsData,
+        stockSnapshot?.docs.map((stockDoc) => ({ id: stockDoc.id, ...stockDoc.data() })) || [],
+        { actor: inventoryActor, selectedShopId: 'all' }
+      );
 
-        // Identify low stock products (for alerts)
-        const lowStockProducts = inventoryProducts.filter((product) => product.stockQuantity < 5);
+      const lowStockProducts = inventoryProducts.filter((product) => product.stockQuantity < 5);
 
-        // Calculate top selling products based on orders
-        // This is a simplified version - in real life you might track this differently
-        const productSalesMap = {};
+      const productSalesMap = {};
 
-        ordersData.forEach(order => {
-          // Only process orders with items
-          if (order.items && Array.isArray(order.items)) {
-            order.items.forEach(item => {
-              const productId = item.productId || item.id;
-              const quantity = item.quantity || 1;
-              const price = item.price || 0;
+      ordersData.forEach(order => {
+        if (order.items && Array.isArray(order.items)) {
+          order.items.forEach(item => {
+            const productId = item.productId || item.id;
+            const quantity = item.quantity || 1;
+            const price = item.price || 0;
 
-              if (!productSalesMap[productId]) {
-                productSalesMap[productId] = {
-                  name: item.name || 'Unknown Product',
-                  sales: 0,
-                  revenue: 0
-                };
-              }
+            if (!productSalesMap[productId]) {
+              productSalesMap[productId] = {
+                name: item.name || 'Unknown Product',
+                sales: 0,
+                revenue: 0
+              };
+            }
 
-              productSalesMap[productId].sales += quantity;
-              productSalesMap[productId].revenue += (quantity * price);
-            });
-          }
-        });
-
-        // Convert to array and sort by sales
-        const topProductsData = Object.keys(productSalesMap)
-          .map(id => ({
-            id,
-            name: productSalesMap[id].name,
-            sales: productSalesMap[id].sales,
-            revenue: `KSh ${productSalesMap[id].revenue.toLocaleString()}`
-          }))
-          .sort((a, b) => b.sales - a.sales)
-          .slice(0, 4); // Get top 4
-
-        // Create alerts
-        const alertsData = [];
-
-        // Add low stock alert
-        if (lowStockProducts.length > 0) {
-          alertsData.push({
-            id: 1,
-            message: `${lowStockProducts.length} products are low in stock`,
-            type: 'warning'
+            productSalesMap[productId].sales += quantity;
+            productSalesMap[productId].revenue += (quantity * price);
           });
         }
+      });
 
-        // Add new customers alert (if any in last 7 days)
-        const oneWeekAgo = new Date();
-        oneWeekAgo.setDate(oneWeekAgo.getDate() - 7);
+      const topProductsData = Object.keys(productSalesMap)
+        .map(id => ({
+          id,
+          name: productSalesMap[id].name,
+          sales: productSalesMap[id].sales,
+          revenue: `KSh ${productSalesMap[id].revenue.toLocaleString()}`
+        }))
+        .sort((a, b) => b.sales - a.sales)
+        .slice(0, 4);
 
-        const newCustomersSnapshot = await getDocs(query(
-          collection(db, 'users'),
-          where('createdAt', '>=', oneWeekAgo)
-        ));
-        const newCustomersCount = newCustomersSnapshot.size;
+      const alertsData = [];
 
-        if (newCustomersCount > 0) {
-          alertsData.push({
-            id: 2,
-            message: `${newCustomersCount} new customer registrations this week`,
-            type: 'info'
-          });
-        }
-
-        // Update state with fetched data
-        setStats({
-          revenue: totalRevenue,
-          orders: ordersData.length,
-          customers: customersCount,
-          products: productsCount
+      if (lowStockProducts.length > 0) {
+        alertsData.push({
+          id: 1,
+          message: `${lowStockProducts.length} products are low in stock`,
+          type: 'warning'
         });
-
-        setTopProducts(topProductsData);
-        setAlerts(alertsData);
-
-      } catch (err) {
-        console.error('Error fetching dashboard data:', err);
-        setError('Failed to load dashboard data. Please refresh the page.');
-      } finally {
-        setLoading(false);
       }
-    };
 
+      const oneWeekAgo = new Date();
+      oneWeekAgo.setDate(oneWeekAgo.getDate() - 7);
+      const newCustomersCount = [...customersData, ...customerProfiles].filter((customer) => {
+        const createdAt = customer.createdAt?.toDate ? customer.createdAt.toDate() : new Date(customer.createdAt || 0);
+        return createdAt >= oneWeekAgo;
+      }).length;
+
+      if (newCustomersCount > 0) {
+        alertsData.push({
+          id: 2,
+          message: `${newCustomersCount} new customer registrations this week`,
+          type: 'info'
+        });
+      }
+
+      setStats({
+        revenue: totalRevenue,
+        orders: ordersData.length,
+        customers: customersData.length + customerProfiles.length,
+        products: productsCount
+      });
+
+      setTopProducts(topProductsData);
+      setAlerts(alertsData);
+    } catch (err) {
+      console.error('Error fetching dashboard data:', err);
+      setError(err);
+    } finally {
+      setLoading(false);
+    }
+  }, [actor?.shop?.id, actor?.shop?.permissions?.orders, inventoryActor, superAdmin]);
+
+  useEffect(() => {
     fetchDashboardData();
-  }, [actor?.profile, actor?.shop, inventoryActor, superAdmin]);
+  }, [fetchDashboardData]);
 
   // Transform data for display
   const statsForDisplay = [
@@ -251,7 +284,7 @@ const Dashboard = ({ onNavigateToTab, actor }) => {
     },
     {
       id: 3,
-      title: "Customers",
+      title: superAdmin ? "Customers" : "POS Customers",
       value: stats.customers.toString(),
       icon: <FiUsers />
     },
@@ -263,24 +296,11 @@ const Dashboard = ({ onNavigateToTab, actor }) => {
     }
   ];
 
-  if (loading) {
-    return (
-      <div className="dashboard-loading">
-        <FiLoader className="spinner" size={32} />
-        <p>Loading dashboard data...</p>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="dashboard-error">
-        <FiAlertCircle size={32} />
-        <p>{error}</p>
-        <button onClick={() => window.location.reload()}>Retry</button>
-      </div>
-    );
-  }
+  if (loading || error) return (
+    <div className="dashboard">
+      <RequestState loading={loading} error={error} resource="dashboard data" loadingMessage="Loading dashboard data..." onRetry={fetchDashboardData} />
+    </div>
+  );
 
   return (
     <div className="dashboard">
@@ -317,7 +337,7 @@ const Dashboard = ({ onNavigateToTab, actor }) => {
               <FiRefreshCw className={salesLoading ? 'spinner' : ''} /> Refresh
             </button>
           </div>
-          {salesError ? <p className="dashboard-inline-error" role="alert">{salesError}</p> : salesLoading && !todaySales ? <p>Loading sales…</p> : todaySales && <>
+          {salesError ? <RequestState error={salesError} resource="today's POS sales" onRetry={refreshTodaySales} /> : salesLoading && !todaySales ? <RequestState loading loadingMessage="Loading today's POS sales..." /> : todaySales && <>
             <div className="today-sales-stats">
               <div><span>Revenue received</span><strong>KSh {todaySales.revenue.toLocaleString()}</strong></div>
               <div><span>Transactions</span><strong>{todaySales.transactions}</strong></div>
@@ -331,7 +351,7 @@ const Dashboard = ({ onNavigateToTab, actor }) => {
         </section>
         <section className="dashboard-card stock-movements-card">
           <div className="card-header"><h3>Recent Stock Movements</h3></div>
-          {movementsError ? <p className="dashboard-inline-error" role="alert">{movementsError}</p> : stockMovements.length === 0 ? <p className="empty-state">No stock movements recorded.</p> : <div className="table-container"><table className="orders-table"><thead><tr><th>Time</th><th>Product</th><th>Change</th><th>Type</th><th>Stock</th><th>Note / who</th></tr></thead><tbody>{stockMovements.map((movement) => {
+          {movementsError ? <RequestState error={movementsError} resource="recent stock movements" onRetry={() => setActivityRetry((current) => current + 1)} /> : movementsLoading ? <RequestState loading loadingMessage="Loading stock movements..." /> : stockMovements.length === 0 ? <RequestState isEmpty emptyMessage={`No stock records yet for ${actor?.shop?.name || 'all shops'}. Stock appears here after a transfer or when you add stock.`} /> : <div className="table-container"><table className="orders-table"><thead><tr><th>Time</th><th>Product</th><th>Change</th><th>Type</th><th>Stock</th><th>Note / who</th></tr></thead><tbody>{stockMovements.map((movement) => {
             const date = movement.createdAt?.toDate ? movement.createdAt.toDate() : new Date(movement.createdAt || 0);
             return <tr key={movement.id}><td>{Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('en-KE')}</td><td><a href={`/product/?pid=${encodeURIComponent(movement.productId || '')}`}>{movement.productName || movement.productId || 'Product'}</a></td><td>{Number(movement.change) > 0 ? '+' : ''}{movement.change}</td><td>{movement.type || '—'}</td><td>{movement.previousQty} → {movement.newQty}</td><td>{movement.note || '—'}{movement.createdBy ? ` · ${movement.createdBy}` : ''}</td></tr>;
           })}</tbody></table></div>}
@@ -351,7 +371,7 @@ const Dashboard = ({ onNavigateToTab, actor }) => {
             </button>
           </div>
           <div className="table-container">
-            {recentOrders.length > 0 ? (
+            {recentOrdersError ? <RequestState error={recentOrdersError} resource="recent orders" onRetry={() => setActivityRetry((current) => current + 1)} /> : recentOrdersLoading ? <RequestState loading loadingMessage="Loading recent orders..." /> : recentOrders.length > 0 ? (
               <table className="orders-table">
                 <thead>
                   <tr>
@@ -379,7 +399,7 @@ const Dashboard = ({ onNavigateToTab, actor }) => {
                 </tbody>
               </table>
             ) : (
-              <div className="empty-state">No orders found</div>
+              <RequestState isEmpty emptyMessage="No orders yet for this shop." />
             )}
           </div>
         </div>

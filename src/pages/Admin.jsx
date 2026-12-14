@@ -22,6 +22,7 @@ import InitializeShopStock from "../components/InitializeShopStock.jsx";
 import StockTransfers from "../components/StockTransfers.jsx";
 import { useAdminAuth } from "../context/adminAuth.js";
 import { canAccessPage, isShopAdmin, isSuperAdmin } from "../utils/adminAccess.js";
+import "../styles/requestState.css";
 
 const Admin = () => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -95,11 +96,11 @@ const Admin = () => {
       case "dashboard":
         return <Dashboard onNavigateToTab={handleTabChange} actor={{ firebaseUser, profile, shop }} />;
       case "orders":
-        return <AdminOrders isAdmin={true} />;
+        return <AdminOrders actor={{ firebaseUser, profile, shop }} />;
       case "sales":
         return <Sales actor={{ firebaseUser, profile, shop }} />;
       case "all-sales":
-        return <AllSales />;
+        return <AllSales actor={{ firebaseUser, profile, shop }} />;
       case "products":
         return showProductUpload
           ? <><button type="button" className="admin-back-button" onClick={() => setShowProductUpload(false)}>Back to Products</button><UploadProducts actor={{ firebaseUser, profile, shop }} /></>
@@ -110,7 +111,7 @@ const Admin = () => {
       case "offers":
         return <AdminOffers actor={{ firebaseUser, profile, shop }} />;
       case "customers":
-        return <Customers />;
+        return <Customers actor={{ firebaseUser, profile, shop }} />;
       case "shops":
         return <Shops />;
       case "stock-initialization":

@@ -7,6 +7,7 @@ import { invalidateOffers } from "../data/offerStore.js";
 import { saveOffer } from "../data/offerAdmin.js";
 import { productPermissions, isSuperAdmin } from "../utils/adminAccess.js";
 import { buildInventoryViewProducts } from "../utils/shopInventory.js";
+import RequestState from "./RequestState.js";
 import {
   describeOffer,
   describeTargets,
@@ -44,14 +45,19 @@ function AdminOffers({ actor }) {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [busyId, setBusyId] = useState(null);
   const [actionMessage, setActionMessage] = useState(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const inventoryActor = useMemo(() => ({
     profile: actor?.profile,
     shop: actor?.shop,
   }), [actor?.profile, actor?.shop]);
+  const stockAvailabilityKnown = isSuperAdmin(actor?.profile)
+    || productPermissions(actor?.profile, actor?.shop).editStock;
 
   // One query for the list; products come from the shared product cache.
   useEffect(() => {
     let active = true;
+    setLoading(true);
+    setError("");
     const stockPermission = productPermissions(actor?.profile, actor?.shop).editStock;
     Promise.all([
       getDocs(query(collection(db, "offers"), orderBy("createdAt", "desc"))),
@@ -71,11 +77,11 @@ function AdminOffers({ actor }) {
       })
       .catch((loadError) => {
         console.error("Error loading offers:", loadError);
-        if (active) setError(`Failed to load offers (${loadError.code || "unknown error"}).`);
+        if (active) setError(loadError);
       })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [actor?.profile, actor?.shop, inventoryActor]);
+  }, [actor?.profile, actor?.shop, inventoryActor, loadAttempt]);
 
   // Statuses are computed from the clock, so refresh them while the page is open.
   useEffect(() => {
@@ -193,12 +199,16 @@ function AdminOffers({ actor }) {
         </div>
       )}
 
-      {loading ? (
-        <div className="update-loading-state">Loading offers...</div>
-      ) : error ? (
-        <div className="update-error-state">{error}</div>
-      ) : offers.length === 0 ? (
-        <div className="update-empty-state"><p>No offers yet. Create one to get started.</p></div>
+      {loading || error || offers.length === 0 ? (
+        <RequestState
+          loading={loading}
+          error={error}
+          isEmpty={offers.length === 0}
+          resource="offers"
+          loadingMessage="Loading offers..."
+          emptyMessage="No offers are configured yet."
+          onRetry={() => setLoadAttempt((attempt) => attempt + 1)}
+        />
       ) : (
         <div className="update-table-container">
           <table className="update-products-table offers-table">
@@ -277,6 +287,7 @@ function AdminOffers({ actor }) {
           offer={formState.offer}
           isDuplicate={formState.isDuplicate}
           products={sortedProducts}
+          stockAvailabilityKnown={stockAvailabilityKnown}
           otherOffers={offers}
           onClose={() => setFormState(null)}
           onSaved={handleSaved}

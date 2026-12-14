@@ -671,7 +671,6 @@ service cloud.firestore {
         )
         || (
           hasShopPermission("orders")
-          && resource.data.get("orderMethod", "website") != "pos"
           && resource.data.handledByShopId == currentShopId()
         );
       allow list: if isSuperAdmin()
@@ -683,7 +682,6 @@ service cloud.firestore {
         )
         || (
           hasShopPermission("orders")
-          && resource.data.get("orderMethod", "website") != "pos"
           && resource.data.handledByShopId == currentShopId()
         );
 
@@ -756,8 +754,7 @@ service cloud.firestore {
       function canListStock() {
         return isSuperAdmin()
           || (isShopAdmin()
-            && resource.data.shopId == currentShopId()
-            && (hasProductPermission("editStock") || hasShopPermission("dashboard")));
+            && resource.data.shopId == currentShopId());
       }
 
       function validStockOperation(shopId, productId, previousQty) {
@@ -860,11 +857,12 @@ service cloud.firestore {
 
 - The initializer's stock batch was rejected because `validStockMovementData` did not allow `type: "initial_stock"` or its `shopName` field, and `validMovementCreate` had no initialization branch.
 - The initialization branch now requires a super-admin, an active `isMain` shop, an unchanged product total (invalid/missing totals are treated as zero), and a matching stock/movement pair in the same commit. A migration stock write without its movement is denied, and a movement without its stock record is denied.
-- `shop_stock` list reads are restricted to super-admins or an assigned-shop admin with either `products.editStock` or `dashboard` permission. List queries must include `where("shopId", "==", assignedShopId)`. Exact-document gets require `products.editStock` and enforce the assigned-shop ID check.
+- `shop_stock` list reads are restricted to super-admins or an assigned-shop admin's own shop, because every shop admin can use POS. List queries must include `where("shopId", "==", assignedShopId)`. Exact-document gets require `products.editStock` and enforce the assigned-shop ID check.
 - Shop transfers are super-admin-only in the UI and rules. This avoids exposing destination-shop stock through transaction exact-gets and avoids showing both shops' balances in transfer records to a shop admin. Transfer quantity and before/after fields must be integers; fractional transfers are denied.
 - User self-creation is restricted to a customer-profile shape and self-updates to profile fields only. Only a super-admin can assign another user's `role`/`shopId`; self-promotion, self-shop assignment, role escalation to `super_admin`, and user deletion are denied.
-- Signed-in order creation is tied to `request.auth.uid`; guests can create only guest non-POS orders. Shop-admin web-order reads are scoped to orders assigned to their shop. POS order/stock changes require the linked multi-shop shape.
-- `pos_customers` is the intended shop-scoped POS customer collection. Existing POS/customer UI paths still write or query `users`; those requests are denied by design and must be migrated before those flows can be considered working.
+- Signed-in order creation is tied to `request.auth.uid`; guests can create only guest non-POS orders. Shop-admin web-order reads are scoped by `handledByShopId == currentShopId()` and the `orders` permission; POS reads are scoped by `shopId` and `orderMethod == "pos"`. POS order/stock changes require the linked multi-shop shape.
+- POS and Customers now use `pos_customers`; shop-admin queries include their assigned `shopId`, and POS orders are queried by both `shopId` and `orderMethod == "pos"`. Customer phone numbers remain part of the deterministic document ID and are not editable in place.
+- The previous Dashboard, Customers, All Sales, Orders, POS customer-picker, and review-link queries included unscoped `orders`/`users` reads that conflict with these rules. Their exact errors on a brand-new shop account were not observed: no Firestore request was made. A live test must record the code/message shown in the shared error Details disclosure.
 - Rules cannot make browser-computed prices, discounts, or stock/order workflows authoritative. Without a trusted server, a malicious authorized client can still attempt incomplete but individually valid client-side business operations. The rule linkage checks enforce collection boundaries and record consistency, not a trusted checkout/POS backend.
 
 ### Safe role assignment
@@ -897,7 +895,7 @@ The table accounts for every Firestore SDK call site found under `src/` and `scr
 | `src/data/productStore.js:9` | `products` | `getDocs(query(orderBy("createdAt","desc"), limit(1000)))` | Guest/customer/staff | Allowed, public read |
 | `src/data/offerStore.js:38`; `scripts/prerender.js:58` | `offers` | `getDocs(query(where("endAt",">",Timestamp.now())))` | Public storefront/prerender | Allowed, public read |
 | `src/data/offerAdmin.js:23-52`; `src/components/AdminOffers.jsx:50,80,149` | `offers/{id}` | Create/set, update, delete; banner lookup `where("showInBanner","==",true)`; transaction rereads banner docs and updates the banner field | Super-admin or shop admin with `offers` | Allowed by rules for writes; public query/read allowed |
-| `src/utils/reviewLink.js:10-19` | `orders/{id}` | Query `customerPhone == sale.customerPhone`, `orderMethod == "pos"`, `reviewLinkIncluded == true`, `limit(REVIEW_LINK_MAX_PER_CLIENT)`; update `reviewLinkIncluded: true` | POS actor | Denied for shop admins: query lacks required `shopId`; update also needs a POS order scoped to the assigned shop. Super-admin path is allowed |
+| `src/utils/reviewLink.js:10-25` | `orders/{id}` | Query `shopId == sale.shopId`, `customerPhone == sale.customerPhone`, `orderMethod == "pos"`, `reviewLinkIncluded == true`, `limit(REVIEW_LINK_MAX_PER_CLIENT)`; update `reviewLinkIncluded: true` | POS actor | Allowed for assigned-shop POS orders; legacy orders without `shopId` skip the optional review-link lookup |
 | `src/components/UpdateProducts.jsx:141-161,292-300` | `products`, `shop_stock`, `shops` | Product list ordered by name; super-admin reads all stock and shops ordered by name; stock editor reads only `where("shopId","==",ownShopId)`; print query is all stock for super-admin All shops or filtered to selected/assigned shop | Super-admin; shop admin with `editStock` for own shop | Allowed; shop-admin stock list must include the assigned shop constraint; product reads public |
 | `src/components/UpdateProducts.jsx:283-284` | `products` | `getDocs(query(orderBy("name")))` | Products-page actor | Allowed, public read |
 | `src/components/UploadProducts.jsx:59-81,256` | `products`, `shop_stock` | Read all products; super-admin count query `where("inStock","==",true)`; stock editor reads assigned-shop rows with `where("shopId","==",ownShopId)` for counts; add product with zero global stock, product fields, optional search vector | Super-admin or shop admin with `editProduct`; stock stats only for super-admin or `editStock` | Reads allowed; shop-stock list requires the assigned-shop filter; product create allowed for super-admin or `editProduct` with zero stock |
@@ -918,8 +916,8 @@ The table accounts for every Firestore SDK call site found under `src/` and `scr
 | `src/components/Shops.jsx:65-66,90-91` | `shops`, `users` | Shops `orderBy(name)` and unfiltered users list | Super-admin | Allowed only for super-admin |
 | `src/components/Shops.jsx:182-213` | `shops`, `shop_directory` | Shop create/update and directory upsert in one batch; may clear previous main flags | Super-admin | Allowed if paired and within the rule access budget |
 | `src/components/Shops.jsx:241-267` | `users/{uid}` | Super-admin updates role/shopId to assign/remove shop admin | Super-admin | Allowed for another user; cannot alter own role/shopId |
-| `src/components/Sales.jsx:91-92,118-122` | `products`, `users`, `shops`, `shop_stock` | Products ordered by name; unfiltered users query with `limit(500)`; active shop selection; stock query constrained to `where("shopId","==",selectedShopId)` | POS actor | Products and assigned-shop stock reads allowed; users list denied except super-admin and is not the intended POS-customer store; shop list is super-admin only |
-| `src/components/Sales.jsx:205-217` | `users/{clientId}` | `setDoc(..., merge:true)` for internal POS customer with role `customer` | POS actor | Denied: customer document is not the caller's own UID; use `pos_customers` |
+| `src/components/Sales.jsx:100-148` | `products`, `shops`, `shop_stock`, `pos_customers` | Product list ordered by name; active shops for super-admin; stock and POS customers filtered to the selected shop with `where("shopId","==",selectedShopId)` | POS actor | Public products and selected-shop stock/contact queries allowed; shop list is super-admin only |
+| `src/components/Sales.jsx:250-290` | `pos_customers/{shopId}__{phone}` | Exact get before deterministic-ID create, or update only `name`/`updatedAt`; create body includes matching shop/name/phone, creator, and timestamps | Super-admin or assigned-shop POS actor | Allowed for active assigned shop; foreign-shop documents denied |
 | `src/components/Sales.jsx:296-407` | `products/{id}`, `shop_stock/{shopId}__{productId}`, `stock_movements/{id}`, `orders/{id}` | Transaction reads product and selected-shop stock for each distinct cart product; updates product totals, decrements shop rows, creates linked `sale` movements, and creates POS order with `shopId`, `shopName`, and `stockLines` | Super-admin or assigned-shop POS actor | Allowed when stock is sufficient and product totals, stock rows, movements, and order all match |
 | `src/pages/Register.jsx:63-72` | `users/{auth.uid}` | Create profile fields `firstName,lastName,email,phone,uid,role,createdAt,updatedAt` | New authenticated customer | Allowed only with `role:"customer"` and exact allowed fields |
 | `src/pages/Profile.jsx:43,100-105` | `users/{auth.uid}` | Exact profile get; update first/last name, phone, updatedAt | Signed-in customer | Allowed; role/shop changes denied |
@@ -929,10 +927,10 @@ The table accounts for every Firestore SDK call site found under `src/` and `scr
 | `src/pages/Orders.jsx:48-51` | `users/{auth.uid}/orders` | `onSnapshot(query(orderBy("createdAt","desc")))` | Signed-in customer | Allowed for own nested orders |
 | `src/pages/OrderSuccess.jsx:64-69` | `orders/{id}`, then own nested order fallback | Signed-in exact root get; fallback exact own nested get. Guest summary is now read from sessionStorage, not Firestore | Signed-in customer or guest | Signed-in own-order reads allowed; guest Firestore read is intentionally avoided to prevent exposing guest order PII |
 | `src/pages/Product.jsx:123-124`; `src/components/WhatsAppOrderButton.jsx:36` | `products/{id}` | Exact public product gets | Public visitor/customer | Allowed |
-| `src/components/Dashboard.jsx:37-41,61-65,78-79,93-119,130-137,183-186` | `orders`, `stock_movements`, `shop_stock`, `users`, `products` | Day bounds on createdAt; recent orders ordered desc/limit 5; recent movements ordered desc/limit 10 with `where("shopId","==",ownShopId)` for shop admins; low-stock shop query uses the same shop equality; unfiltered orders; users role==customer and createdAt>=oneWeekAgo; public products query | Super-admin or dashboard-permission shop admin | Super-admin allowed. Shop-admin stock reads are allowed only for own shop; existing unscoped orders/users queries remain denied and are tracked separately |
-| `src/components/Customers.jsx:113-115,298-302,321,368-389` | `users`, `orders`, `users/{id}` | Unfiltered users/orders lists; duplicate-phone queries `whatsappNumber==normalizedPhone`; customer update/create | Customer-page actor | Denied for shop admins and denied for internal client records; intended POS contacts belong in `pos_customers` |
-| `src/components/AdminOrders.jsx:35-37,119-155` | `orders/{id}`, `users/{uid}/orders/{id}` | Unscoped orders `orderBy(createdAt desc)`; root status updates only; nested status mirror after root update | Super-admin or orders-permission shop admin | Super-admin allowed. Shop-admin query is denied without shop/order constraints; root update is denied unless it sets valid handler fields and permitted transition |
-| `src/components/AllSales.jsx:37-42` | `orders` | Unscoped `orderBy(createdAt desc)` then client-side POS filter | Super-admin or shop admin | Super-admin allowed. Shop-admin query is denied; must query assigned shop POS orders |
+| `src/components/Dashboard.jsx:34-54,68-111,118-230` | `orders`, `users`, `pos_customers`, `stock_movements`, `shop_stock`, `products` | Super-admin queries all orders, customer profiles with `role=="customer"`, and all POS contacts; shop admins query POS orders by `shopId` + `orderMethod=="pos"` and, with `orders` permission, web orders by `handledByShopId`; today/recent POS, customer, stock, and movement queries are shop-scoped; products are public | Super-admin or dashboard-permission shop admin | Allowed; empty query results render zero/empty states. Shop admins never list global `users` |
+| `src/components/Customers.jsx:112-191,300-402` | `pos_customers`, `orders`, `pos_customers/{id}` | Super-admin lists contacts/orders; shop admin lists contacts by `shopId` and POS orders by `shopId` + `orderMethod=="pos"`; create uses deterministic shop/phone ID; update changes name only; no users collection access | Super-admin or assigned-shop customer-page admin | Allowed; a zero-result query is an empty state. A phone change is not attempted because phone is part of the immutable document ID |
+| `src/components/AdminOrders.jsx:38-103` | `orders` | Super-admin orders ordered by createdAt; shop admin query `where("handledByShopId","==",ownShopId)` ordered by createdAt | Super-admin or orders-permission shop admin | Allowed by the updated read rule; a new shop with no assigned orders receives an empty result |
+| `src/components/AllSales.jsx:37-54` | `orders` | Super-admin query `orderMethod=="pos"`; shop admin adds `shopId==ownShopId`; ordered by createdAt descending | Super-admin or assigned-shop POS actor | Allowed; a new shop with no POS sales receives an empty result |
 | `src/components/Footer.jsx:57-63` | `newsletter_emails/{emailNormalized}` | `setDoc` validated email fields; ID is normalized email | Guest/customer | Allowed create/update; reads/deletes are super-admin-only |
 | `src/components/ListProducts.jsx:22-23` | `products` | `getDocs(query(orderBy("name")))` | Public/products page | Allowed |
 | `scripts/prerender.js:57-58` | `products`, `offers` | Products ordered by createdAt desc/limit 1000; offers `endAt > Timestamp.now()` | Build prerender process | Allowed public reads; do not run the prerender as a substitute for Firebase rules testing |
@@ -957,16 +955,17 @@ No Firebase Functions/transactions are introduced by this rules update. The init
 
 ## Manual app smoke script
 
-Run only in a non-production project after publishing the reviewed rules. The two accounts needed to verify different shop permissions are a super-admin plus separate product-only and stock-only shop admins; use a second stock-only account assigned to another shop to verify isolation.
+Run only in a non-production project after publishing the reviewed rules. Use a super-admin plus separate product-only and stock-only shop admins; a second stock-only account assigned to a different shop is needed to verify isolation.
 
-1. As super-admin, open **Admin -> Initialize Stock**, select the active main shop, and load the preview. Check that the summary says at most 5 product pairs / 10 writes per batch and estimates no more than 17 rules access calls. Read-only preflight cannot prove write authorization; the first atomic commit is the definitive check.
-2. Pause POS at all shops, confirm the preview, and run initialization. Verify each created `${shopId}__${productId}` stock row has a paired `initial_stock` movement with the same operation ID, including zero-stock products. Check final product totals against summed shop-stock quantities.
-3. Rerun initialization. Existing stock IDs must be skipped and not overwritten. Use a test dataset of 11 products to verify batches of 5, 5, and 1 (10, 10, and 2 writes).
-4. As a stock-only admin, open Products and inspect one product. Confirm stock history loads and the stock query is constrained to that admin's shop. Confirm the transfer panel and transfer page are unavailable. In Network tools, verify no collection-wide or other-shop stock query occurs.
-5. As a product-only admin, open Products. Confirm stock columns, stock history, and transfer panel are absent, while product edit is available. Confirm no request to `shop_stock` occurs. Delete and Add Product controls must be hidden unless permitted.
-6. As super-admin, use Print with All shops and then one shop. Verify the print rows and shop selector match the chosen scope. As each shop admin, verify the shop is fixed and only its stock is included.
-7. Print grouped by gender then category with enough rows to span pages; confirm the table header repeats, rows do not split, headings are not orphaned, and optional top-level page breaks work. Also test name-only printing.
-8. As a shop admin, verify the transfer page and product transfer panel are unavailable and no transfer or foreign-shop stock request is sent. As super-admin, run a valid transfer and verify two stock rows, one transfer, and two matching movements in one transaction. A fractional transfer must be rejected.
+1. As super-admin, create an active non-main shop and assign a new shop admin with dashboard, customers, orders, and product stock access. Before adding any shop data, visit Dashboard, Customers, All Sales, Orders, Products, stock history, Offers, and POS. Empty collections must show their specific empty copy and zero dashboard counts; if a request fails, expand Details and record its actual code/message instead of treating it as empty. Transfers remain super-admin-only.
+2. As super-admin, open **Admin -> Initialize Stock**, select the active main shop, and load the preview. Check that the summary says at most 5 product pairs / 10 writes per batch and estimates no more than 17 rules access calls. Read-only preflight cannot prove write authorization; the first atomic commit is the definitive check.
+3. Pause POS at all shops, confirm the preview, and run initialization. Verify each created `${shopId}__${productId}` stock row has a paired `initial_stock` movement with the same operation ID, including zero-stock products. Check final product totals against summed shop-stock quantities.
+4. Rerun initialization. Existing stock IDs must be skipped and not overwritten. Use a test dataset of 11 products to verify batches of 5, 5, and 1 (10, 10, and 2 writes).
+5. As a stock-only admin, open Products and inspect one product. Confirm stock history loads and the stock query is constrained to that admin's shop. Confirm the transfer panel and transfer page are unavailable. In Network tools, verify no collection-wide or other-shop stock query occurs.
+6. As a product-only admin, open Products. Confirm stock columns, stock history, and transfer panel are absent, while product edit is available. Confirm no request to `shop_stock` occurs. Delete and Add Product controls must be hidden unless permitted.
+7. As super-admin, use Print with All shops and then one shop. Verify the print rows and shop selector match the chosen scope. As each shop admin, verify the shop is fixed and only its stock is included.
+8. Print grouped by gender then category with enough rows to span pages; confirm the table header repeats, rows do not split, headings are not orphaned, and optional top-level page breaks work. Also test name-only printing.
+9. As a shop admin, verify the transfer page and product transfer panel are unavailable and no transfer or foreign-shop stock request is sent. As super-admin, run a valid transfer and verify two stock rows, one transfer, and two matching movements in one transaction. A fractional transfer must be rejected.
 
 Steps 4-6 require distinct shop-admin accounts for product-only and stock-only permission checks. Transfer verification requires a super-admin; shop admins are no longer allowed to transfer stock or read transfer history.
 
@@ -977,7 +976,8 @@ In Firebase Console, open **Firestore Database -> Indexes -> Composite -> Create
 1. `shop_directory`: `active` Ascending, `name` Ascending (transfer selector).
 2. `stock_movements`: `shopId` Ascending, `createdAt` Descending (shop-admin Dashboard recent movements); `productId` Ascending, `shopId` Ascending, `createdAt` Descending (shop-admin product history); also `productId` Ascending, `createdAt` Descending (super-admin product history).
 3. `stock_transfers`: `fromShopId` Ascending, `createdAt` Descending; separately `toShopId` Ascending, `createdAt` Descending. Keep `createdAt` Descending after the equality field for the date-filtered paginated history queries.
-4. `orders`: `shopId` Ascending, `orderMethod` Ascending, `createdAt` Descending (scoped POS order history); `handledByShopId` Ascending, `createdAt` Descending (assigned web-order history). Add `orderMethod` as an equality field before `handledByShopId` if that exact query produces a Firestore index link.
+4. `orders`: `shopId` Ascending, `orderMethod` Ascending, `createdAt` Descending (scoped POS recent sales); also `shopId` Ascending, `orderMethod` Ascending, `createdAt` Ascending (today's POS date range). `handledByShopId` Ascending, `createdAt` Descending (assigned web-order history).
+5. `orders`: `shopId` Ascending, `customerPhone` Ascending, `orderMethod` Ascending, `reviewLinkIncluded` Ascending (shop-scoped review-link eligibility lookup).
 
 Single-field indexes (for example `offers.endAt`, `shops.name`, `products.name`, `shop_stock.shopId`, and users' individual fields) are normally automatic. Do not create indexes for queries that the application does not issue.
 
@@ -1003,7 +1003,7 @@ Use test identities and documents in a non-production project. For transaction-l
 | `shop_stock` | **Exact failing-write regression:** super-admin creates `shop_stock/{shopId}__{productId}` with the initializer body (`shopId`, `productId`, integer `quantity`, timestamp `updatedAt`, `updatedBy`, `lastOperationType:"migration"`, `lastOperationId` equal to paired movement ID) plus matching movement body | Allow |
 | `shop_stock` | Super-admin creates migration stock without movement, for inactive/non-main shop, or with a mismatched movement ID/quantity | Deny |
 | `shop_stock` | Shop admin with `editStock` lists `where("shopId","==",ownShopId)` | Allow |
-| `shop_stock` | Shop admin with `dashboard` but without `editStock` lists `where("shopId","==",ownShopId)` | Allow |
+| `shop_stock` | Shop admin without `dashboard` or `editStock` lists `where("shopId","==",ownShopId)` for POS | Allow |
 | `shop_stock` | Dashboard-only shop admin lists with no shop filter or `where("shopId","==",anotherShopId)` | Deny |
 | `shop_stock` | Shop admin lists another shop or uses unfiltered collection query | Deny |
 | `shop_stock` | Dashboard-only shop admin exact-gets `/shop_stock/ownShop__product`; body: existing row with `shopId:"ownShop"` | Deny; exact gets require `editStock` |
@@ -1019,8 +1019,16 @@ Use test identities and documents in a non-production project. For transaction-l
 | `stock_transfers` | Any shop admin creates or reads transfer; fractional quantity; wrong shop, names, before/after, or movement IDs; update/delete | Deny |
 | `pos_customers` | Shop admin creates/updates/list-queries own shop customer using ID `${shopId}__${phone}` and normalized `07/01` phone | Allow |
 | `pos_customers` | Shop admin reads/writes another shop; customer/guest writes; malformed phone or mismatched ID | Deny |
+| `pos_customers` | Admin with `shopId:"annex"` runs `list /pos_customers` constrained by `where("shopId","==","annex")`; collection contains no matches | Allow with empty result |
+| `pos_customers` | Same actor lists without a shop constraint or with `shopId:"cbd"` | Deny |
 | `orders` | Guest creates non-POS order with `userId:"guest"`; signed-in customer creates with own UID | Allow |
 | `orders` | Signed-in user creates order for another UID; guest creates POS order | Deny |
+| `orders` | Assigned-shop admin with `role:"admin"`, `shopId:"annex"` queries POS orders with `where("shopId","==","annex")` and `where("orderMethod","==","pos")`; no matches | Allow with empty result |
+| `orders` | Same actor queries all orders with no shop/order constraints | Deny |
+| `orders` | Admin at `/users/admin1` with `shopId:"annex"` and `permissions.orders:true` runs `list /orders` constrained by `where("handledByShopId","==","annex")`; no matches | Allow with empty result |
+| `orders` | Same actor queries `handledByShopId=="cbd"` or lists all orders with no constraints | Deny |
+| `stock_movements` | Dashboard admin lists with `where("shopId","==","annex")`, ordered by `createdAt desc`; no matches | Allow with empty result |
+| `stock_movements` | Stock admin history query filters by `productId:"p1"` and `shopId:"annex"` and orders by `createdAt desc` | Allow |
 | `orders`, `products`, `shop_stock`, `stock_movements` | Signed-in POS admin profile at `/users/cashier` belongs to active `ownShop`; transaction creates `/orders/o1` with `orderMethod:"pos"`, `shopId:"ownShop"`, `shopName:"Own Shop"`, and `stockLines:{"p1":2}`; decrements `/products/p1` and `/shop_stock/ownShop__p1` with operation ID `o1`; creates `/stock_movements/m1` with `type:"sale"`, `shopId:"ownShop"`, `productId:"p1"`, `change:-2`, `previousQty:5`, `newQty:3`, and `operationId:"o1"` | Allow when every linked quantity, operation ID, shop, and product total matches |
 | `orders` | Shop admin queries POS orders with own `shopId` and `orderMethod=="pos"`; web orders with own `handledByShopId` and orders permission | Allow |
 | `orders` | Shop admin lists unscoped/all-shop orders or changes POS/web status outside shop/allowed transition | Deny |

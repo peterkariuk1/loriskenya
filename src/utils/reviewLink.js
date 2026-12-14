@@ -5,10 +5,15 @@ import { REVIEW_LINK_MAX_PER_CLIENT } from "./reviewConfig.js";
 export const shouldIncludeReviewLink = async (sale) => {
   if (sale?.reviewLinkIncluded === true) return true;
   if (!sale?.customerPhone || !sale?.id) return false;
+  if (!sale?.shopId) {
+    console.warn("Skipping review-link eligibility for an order without a shopId.");
+    return false;
+  }
 
   try {
     const reviewOrders = await getDocs(query(
       collection(db, "orders"),
+      where("shopId", "==", sale.shopId),
       where("customerPhone", "==", sale.customerPhone),
       where("orderMethod", "==", "pos"),
       where("reviewLinkIncluded", "==", true),

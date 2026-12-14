@@ -164,7 +164,7 @@ export const describeTargets = (offer, products = []) => {
 };
 
 // Worked example for the admin form, using one sample product.
-export const previewOffer = (offer, sample, eligible = []) => {
+export const previewOffer = (offer, sample, eligible = [], stockAvailabilityKnown = true) => {
   if (!sample) return null;
   const price = regularPrice(sample);
   const p = offer.params || {};
@@ -195,6 +195,14 @@ export const previewOffer = (offer, sample, eligible = []) => {
     const freeQty = toWhole(p.freeQty);
     if (!isPositiveInt(buyQty) || !isPositiveInt(freeQty)) return null;
     if (p.freeFrom === "any_in_offer") {
+      if (!stockAvailabilityKnown) {
+        return {
+          lines: [
+            `Pay for ${buyQty} × ${sample.name} (${formatKes(price * buyQty)}), then pick ${freeQty} free eligible item${freeQty === 1 ? "" : "s"}.`,
+            "The POS checks availability in the selected shop before completing the sale.",
+          ],
+        };
+      }
       const inStock = eligible.filter(isProductAvailable);
       const top = Math.max(0, ...inStock.map(regularPrice));
       return {

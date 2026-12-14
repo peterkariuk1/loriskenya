@@ -86,6 +86,13 @@ test("preview and description", () => {
   assert.equal(previewOffer(bogo, products[0]).saving, 2000);
 });
 
+test("offer preview does not claim stock availability when the admin cannot read stock", () => {
+  const bogo = { ...base, type: "buy_get_free", params: { buyQty: "1", freeQty: "1", freeFrom: "any_in_offer" } };
+  const preview = previewOffer(bogo, products[0], products, false);
+  assert.match(preview.lines[0], /eligible item/);
+  assert.match(preview.lines[1], /selected shop/);
+});
+
 test("banner shows one offer: switched on, active, ending soonest, ties newest", async () => {
   const { pickBannerOffer, normalizeBannerStyle } = await import("./offerModel.js");
   const offer = (id, endAt, extra = {}) => ({ ...base, id, endAt: new Date(endAt), showInBanner: true, ...extra });

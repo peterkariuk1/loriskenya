@@ -11,6 +11,7 @@ import {
 } from "firebase/firestore";
 import { db } from "../../firebase/firebaseConfig.js";
 import { canTransferStock, isSuperAdmin } from "../utils/adminAccess.js";
+import RequestState from "./RequestState.js";
 import "../styles/stockTools.css";
 
 const pageSize = 100;
@@ -37,7 +38,10 @@ function StockTransfers({ actor }) {
   const [toDate, setToDate] = useState("");
   const [transfers, setTransfers] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(null);
+  const [validationError, setValidationError] = useState("");
+  const [shopsError, setShopsError] = useState(null);
+  const [shopsRetry, setShopsRetry] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const cursors = useRef({ all: null, from: null, to: null });
   const requestId = useRef(0);
@@ -45,6 +49,7 @@ function StockTransfers({ actor }) {
   useEffect(() => {
     let active = true;
     if (!superAdmin) return () => { active = false; };
+    setShopsError(null);
     getDocs(query(collection(db, "shops"), orderBy("name")))
       .then((snapshot) => {
         if (active) {
@@ -55,23 +60,24 @@ function StockTransfers({ actor }) {
         }
       })
       .catch((loadError) => {
-        if (active) setError(`Could not load shops for the history filter (${loadError.code || "unknown error"}).`);
+        if (active) setShopsError(loadError);
       });
     return () => { active = false; };
-  }, [superAdmin]);
+  }, [shopsRetry, superAdmin]);
 
   const loadTransfers = useCallback(async (append = false) => {
     if (!canView) return;
     if (fromDate && toDate && new Date(`${fromDate}T00:00:00`) > new Date(`${toDate}T23:59:59.999`)) {
       requestId.current += 1;
       setLoading(false);
-      setError("The start date must be on or before the end date.");
+      setValidationError("The start date must be on or before the end date.");
       return;
     }
 
     const request = ++requestId.current;
     setLoading(true);
-    setError("");
+    setError(null);
+    setValidationError("");
     if (!append) {
       cursors.current = { all: null, from: null, to: null };
     }
@@ -132,11 +138,7 @@ function StockTransfers({ actor }) {
       setHasMore(snapshots.some((snapshot) => snapshot.size === pageSize));
     } catch (loadError) {
       if (request === requestId.current) {
-        setError(
-          loadError.code === "failed-precondition"
-            ? "The transfer history query needs a Firestore index. See the stock_transfers index notes in firestore.rules.md."
-            : `Could not load transfer history (${loadError.code || loadError.message || "unknown error"}).`,
-        );
+        setError(loadError);
       }
     } finally {
       if (request === requestId.current) setLoading(false);
@@ -199,11 +201,20 @@ function StockTransfers({ actor }) {
             <input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} />
           </label>
         </div>
-        {error && <p className="stock-tool-message stock-tool-error" role="alert">{error}</p>}
+        {validationError && <p className="stock-tool-message stock-tool-error" role="alert">{validationError}</p>}
+        {shopsError && <RequestState error={shopsError} resource="shops for the transfer filter" onRetry={() => setShopsRetry((attempt) => attempt + 1)} />}
         <p className="stock-tool-help">Loaded {transfers.length} transfers. Each query loads up to {pageSize}; use Load more for older records.</p>
 
-        {loading && transfers.length === 0 ? <p>Loading transfers…</p> : filteredTransfers.length === 0 ? (
-          <p className="stock-tool-message">{transfers.length ? "No transfers match the product filter." : "No transfers found for these filters."}</p>
+        {error || (loading && transfers.length === 0) || filteredTransfers.length === 0 ? (
+          <RequestState
+            loading={loading && transfers.length === 0}
+            error={error}
+            isEmpty={filteredTransfers.length === 0}
+            resource="stock transfers"
+            loadingMessage="Loading stock transfers..."
+            emptyMessage={transfers.length ? "No transfers match the selected filters." : "No stock transfers have been recorded yet."}
+            onRetry={() => loadTransfers(false)}
+          />
         ) : (
           <div className="stock-transfer-history">
             {filteredTransfers.map((transfer) => (

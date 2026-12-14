@@ -660,7 +660,6 @@ service cloud.firestore {
         )
         || (
           hasShopPermission("orders")
-          && resource.data.get("orderMethod", "website") != "pos"
           && resource.data.handledByShopId == currentShopId()
         );
       allow list: if isSuperAdmin()
@@ -672,7 +671,6 @@ service cloud.firestore {
         )
         || (
           hasShopPermission("orders")
-          && resource.data.get("orderMethod", "website") != "pos"
           && resource.data.handledByShopId == currentShopId()
         );
 
@@ -745,8 +743,7 @@ service cloud.firestore {
       function canListStock() {
         return isSuperAdmin()
           || (isShopAdmin()
-            && resource.data.shopId == currentShopId()
-            && (hasProductPermission("editStock") || hasShopPermission("dashboard")));
+            && resource.data.shopId == currentShopId());
       }
 
       function validStockOperation(shopId, productId, previousQty) {

@@ -61,7 +61,7 @@ const formToOffer = (form) => ({
     : EXPIRY_PRESETS.find((preset) => preset.value === form.expiryPreset).apply(form.startAt),
 });
 
-const OfferForm = ({ offer, isDuplicate = false, products, otherOffers, onClose, onSaved }) => {
+const OfferForm = ({ offer, isDuplicate = false, products, stockAvailabilityKnown = true, otherOffers, onClose, onSaved }) => {
   const [form, setForm] = useState(() => toForm(offer));
   const [productSearch, setProductSearch] = useState("");
   const [sampleId, setSampleId] = useState("");
@@ -106,7 +106,7 @@ const OfferForm = ({ offer, isDuplicate = false, products, otherOffers, onClose,
   const sample = eligible.find((product) => product.id === sampleId)
     || eligible.find(isProductAvailable)
     || eligible[0];
-  const preview = previewOffer(draft, sample, eligible);
+  const preview = previewOffer(draft, sample, eligible, stockAvailabilityKnown);
 
   const set = (patch) => setForm((current) => ({ ...current, ...patch }));
   const setParam = (key, value) => setForm((current) => ({
@@ -232,7 +232,12 @@ const OfferForm = ({ offer, isDuplicate = false, products, otherOffers, onClose,
                       <label>
                         <input type="checkbox" checked={form.productIds.includes(product.id)} onChange={() => toggleIn("productIds", product.id)} />
                         <span>{product.name}</span>
-                        <small>{product.category || "Uncategorized"} · {formatKes(product.price)}{isProductAvailable(product) ? "" : " · out of stock"}</small>
+                        <small>
+                          {product.category || "Uncategorized"} · {formatKes(product.price)}
+                          {stockAvailabilityKnown
+                            ? (isProductAvailable(product) ? "" : " · out of stock")
+                            : " · stock is checked at the POS"}
+                        </small>
                       </label>
                     </li>
                   ))}

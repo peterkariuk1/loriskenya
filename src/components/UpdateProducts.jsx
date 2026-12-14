@@ -26,6 +26,7 @@ import { buildPrintModel } from '../utils/productPrintModel.js';
 import { getProductPrintFilename, renderProductPrintHtml } from '../utils/productPrintRenderer.js';
 import { printHtmlInIframe } from '../utils/printHtmlInIframe.js';
 import StockTransferPanel from './StockTransferPanel.jsx';
+import RequestState from './RequestState.js';
 
 const movementDate = (value) => {
   if (!value) return new Date(0);
@@ -55,6 +56,7 @@ function UpdateProducts({ onAddProduct, actor }) {
   const [filteredProducts, setFilteredProducts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [searchTerm, setSearchTerm] = useState('');
   const [editTarget, setEditTarget] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
@@ -287,6 +289,7 @@ function UpdateProducts({ onAddProduct, actor }) {
     const fetchProducts = async () => {
       try {
         setLoading(true);
+        setError(null);
         const productsQuery = query(collection(db, 'products'), orderBy('name'));
         const stockQuery = superAdmin
           ? getDocs(collection(db, 'shop_stock'))
@@ -323,14 +326,14 @@ function UpdateProducts({ onAddProduct, actor }) {
       } catch (err) {
         if (!active) return;
         console.error("Error fetching products:", err);
-        setError(`Failed to load products or shop stock (${err.code || 'unknown error'}). Please retry.`);
+        setError(err);
         setLoading(false);
       }
     };
 
     fetchProducts();
     return () => { active = false; };
-  }, [actor?.shop, actor?.shop?.id, canManageStock, superAdmin]);
+  }, [actor?.shop, actor?.shop?.id, canManageStock, loadAttempt, superAdmin]);
 
   // Filter products when search term or category changes
   useEffect(() => {
@@ -393,6 +396,7 @@ function UpdateProducts({ onAddProduct, actor }) {
 
   const loadMovements = async (product, cursor = null, replace = true) => {
     setMovementLoading(true);
+    setMovementError('');
     const historyShopId = superAdmin
       ? (stockScopeShopId === 'all' ? '' : stockScopeShopId)
       : actor?.shop?.id || '';
@@ -412,35 +416,9 @@ function UpdateProducts({ onAddProduct, actor }) {
       setMovements((current) => replace ? loadedMovements : [...current, ...loadedMovements]);
       setMovementCursor(snapshot.docs[snapshot.docs.length - 1] || null);
       setMovementHasMore(snapshot.docs.length === 50);
+      setMovementError('');
     } catch (error) {
-      if (error.code !== 'failed-precondition') {
-        setMovementError(`Unable to load stock history (${error.code || 'unknown-error'}).`);
-        return;
-      }
-      try {
-        const fallbackSnapshot = await getDocs(query(
-          collection(db, 'stock_movements'),
-          where('productId', '==', product.id),
-          ...(historyShopId ? [where('shopId', '==', historyShopId)] : []),
-          limit(50)
-        ));
-        const fallbackMovements = fallbackSnapshot.docs.map((movementDoc) => ({
-          id: movementDoc.id,
-          ...movementDoc.data(),
-        }));
-        fallbackMovements.sort((left, right) => (
-          movementDate(right.createdAt).getTime() - movementDate(left.createdAt).getTime()
-        ));
-        setMovements(fallbackMovements);
-        setMovementCursor(null);
-        setMovementHasMore(false);
-        setMovementError(
-          `History loaded without server ordering (${error.code}). ` +
-          'Create a composite index on stock_movements: productId ASC, createdAt DESC.'
-        );
-      } catch (fallbackError) {
-        setMovementError(`Unable to load stock history (${fallbackError.code || 'unknown-error'}).`);
-      }
+      setMovementError(error);
     } finally {
       setMovementLoading(false);
     }
@@ -671,14 +649,16 @@ function UpdateProducts({ onAddProduct, actor }) {
       )}
 
       {/* Products table or grid */}
-      {loading ? (
-        <div className="update-loading-state">Loading products...</div>
-      ) : error ? (
-        <div className="update-error-state">{error}</div>
-      ) : filteredProducts.length === 0 ? (
-        <div className="update-empty-state">
-          <p>No products found matching your criteria</p>
-        </div>
+      {loading || error || filteredProducts.length === 0 ? (
+        <RequestState
+          loading={loading}
+          error={error}
+          isEmpty={filteredProducts.length === 0}
+          resource="products and shop stock"
+          loadingMessage="Loading products..."
+          emptyMessage={products.length === 0 ? "No products are available yet." : "No products match your search or filters."}
+          onRetry={() => setLoadAttempt((attempt) => attempt + 1)}
+        />
       ) : (
         <div className="update-table-container">
           <table className="update-products-table">
@@ -868,8 +848,17 @@ function UpdateProducts({ onAddProduct, actor }) {
                     </select>
                     <input type="search" placeholder="Search notes" value={movementSearch} onChange={(event) => setMovementSearch(event.target.value)} />
                   </div>
-                  {movementError && <p className="update-stock-error" role="alert">{movementError}</p>}
-                  {movementLoading ? <p>Loading history...</p> : filteredMovements.length === 0 ? <p>No stock movements recorded.</p> : (
+                  {movementError || movementLoading || filteredMovements.length === 0 ? (
+                    <RequestState
+                      loading={movementLoading}
+                      error={movementError}
+                      isEmpty={filteredMovements.length === 0}
+                      resource="stock history"
+                      loadingMessage="Loading stock history..."
+                      emptyMessage={movements.length === 0 ? "No stock records yet. Stock appears here after a transfer or when you add stock." : "No stock movements match these filters."}
+                      onRetry={() => selectedProduct && loadMovements(selectedProduct)}
+                    />
+                  ) : (
                     <div className="inventory-movement-list">
                       {filteredMovements.map((movement) => (
                         <div className="inventory-movement" key={movement.id}>

@@ -6,14 +6,15 @@ import cartIcon from "../assets/cart.png";
 import profileIcon from "../assets/user.png";
 import "../styles/nav.css";
 import { useCart } from "../context/CartContext";
-import { db, auth } from "../../firebase/firebaseConfig.js";
-import { getDoc, doc } from "firebase/firestore";
+import { auth } from "../../firebase/firebaseConfig.js";
 import { getProducts } from "../data/productStore.js";
 import { saveStorefrontEntry } from "../hooks/useStorefrontScrollRestoration.js";
 import { isStorefrontPath, STOREFRONT_CATEGORIES } from "../utils/storefrontCategories.js";
 import { signOut } from "firebase/auth";
 import { FiLogOut, FiUser, FiSettings, FiShoppingBag } from "react-icons/fi";
 import { productPath } from "../seo/seoData.js";
+import { useAdminAuth } from "../context/adminAuth.js";
+import { isShopAdmin, isSuperAdmin } from "../utils/adminAccess.js";
 
 const placeholders = [
   "Loris Peach Reed Diffuser",
@@ -81,10 +82,10 @@ const Header = () => {
     }
   });
 
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [currentUser, setCurrentUser] = useState(null);
-  const [isAdmin, setIsAdmin] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
+  const { firebaseUser: currentUser, profile, shop } = useAdminAuth();
+  const isAuthenticated = Boolean(currentUser);
+  const isAdmin = isSuperAdmin(profile) || isShopAdmin(profile, shop);
 
   useEffect(() => {
     const fetchProducts = async () => {
@@ -97,33 +98,6 @@ const Header = () => {
     };
 
     fetchProducts();
-  }, []);
-
-  useEffect(() => {
-    const unsubscribe = auth.onAuthStateChanged(async (user) => {
-      if (user) {
-        setIsAuthenticated(true);
-        setCurrentUser(user);
-
-        try {
-          const userDoc = await getDoc(doc(db, "users", user.uid));
-          if (userDoc.exists() && userDoc.data().role === "admin") {
-            setIsAdmin(true);
-          } else {
-            setIsAdmin(false);
-          }
-        } catch (error) {
-          console.error("Error checking admin status:", error);
-          setIsAdmin(false);
-        }
-      } else {
-        setIsAuthenticated(false);
-        setCurrentUser(null);
-        setIsAdmin(false);
-      }
-    });
-
-    return () => unsubscribe();
   }, []);
 
   const handleInputChange = (e) => {

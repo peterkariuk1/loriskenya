@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { lazy, Suspense, useState, useEffect, useLayoutEffect } from "react";
 import emailjs from '@emailjs/browser';
 import { CartProvider } from "../context/CartContext";
+import { AdminAuthProvider } from "../context/AdminAuthContext.jsx";
 import "../styles/App.css";
 import Home from "../pages/Home.jsx";
 import Product from "../pages/Product.jsx";
@@ -63,7 +64,7 @@ function App() {
   }, []);
 
   return (
-    <>
+    <AdminAuthProvider>
       {isLoading ? (
         <Loader />
       ) : (
@@ -106,7 +107,7 @@ function App() {
           </Suspense>
         </CartProvider>
       )}
-    </>
+    </AdminAuthProvider>
   );
 }
 

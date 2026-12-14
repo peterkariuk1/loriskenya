@@ -1,9 +1,8 @@
 import React, { useState, useEffect } from "react";
 import "../styles/admin.css";
 import { Link, useNavigate } from "react-router-dom";
-import { auth, db } from "../../firebase/firebaseConfig";
+import { auth } from "../../firebase/firebaseConfig";
 import { signOut } from "firebase/auth";
-import { doc, getDoc } from "firebase/firestore";
 import {
   FiMenu, FiX, FiHome, FiShoppingBag, FiUsers, FiPackage,
   FiLogOut, FiChevronLeft, FiChevronRight,
@@ -18,73 +17,25 @@ import Sales from "../components/Sales";
 import AllSales from "../components/AllSales";
 import AdminOffers from "../components/AdminOffers";
 import Dashboard from "../components/Dashboard";
+import { useAdminAuth } from "../context/adminAuth.js";
+import { isShopAdmin, isSuperAdmin } from "../utils/adminAccess.js";
 
 const Admin = () => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [activeTab, setActiveTab] = useState("dashboard");
   const [logoutLoading, setLogoutLoading] = useState(false); // Track logout state
-  const [authChecking, setAuthChecking] = useState(true);
-  const [authError, setAuthError] = useState(null);
   const [showProductUpload, setShowProductUpload] = useState(false);
 
   const navigate = useNavigate();
+  const { firebaseUser, profile, shop, loading: authChecking, error: authError } = useAdminAuth();
+  const hasAdminAccess = isSuperAdmin(profile) || isShopAdmin(profile, shop);
 
-  // Check if user is admin
   useEffect(() => {
-    const checkAdminStatus = async () => {
-      try {
-        // Get the current user
-        const currentUser = auth.currentUser;
-
-        if (!currentUser) {
-          // No user is logged in, redirect to login
-          console.log("No user logged in, redirecting to login");
-          navigate("/login");
-          return;
-        }
-
-        // Get user data from Firestore to check role
-        const userDoc = await getDoc(doc(db, "users", currentUser.uid));
-
-        if (!userDoc.exists()) {
-          console.log("User document does not exist");
-          navigate("/");
-          return;
-        }
-
-        const userData = userDoc.data();
-
-        // Check if user has admin role
-        if (userData.role !== "admin") {
-          console.log("User is not an admin, redirecting to homepage");
-          navigate("/");
-          return;
-        }
-
-        // User is admin, allow access
-        console.log("Admin access granted");
-        setAuthChecking(false);
-
-      } catch (error) {
-        console.error("Error checking admin status:", error);
-        setAuthError("Failed to verify permissions. Please try again.");
-        // Keep authChecking true so we show an error state
-      }
-    };
-
-    // Set up auth state listener
-    const unsubscribe = auth.onAuthStateChanged((user) => {
-      if (user) {
-        checkAdminStatus();
-      } else {
-        // No user, redirect to login
-        navigate("/login");
-      }
-    });
-
-    return () => unsubscribe(); // Clean up listener
-  }, [navigate]);
+    if (authChecking) return;
+    if (!firebaseUser) navigate("/login", { replace: true });
+    else if (!hasAdminAccess) navigate("/", { replace: true });
+  }, [authChecking, firebaseUser, hasAdminAccess, navigate]);
 
   // Handle logout functionality
   const handleLogout = async () => {

@@ -29,6 +29,7 @@ import StockTransferPanel from './StockTransferPanel.jsx';
 import RequestState from './RequestState.js';
 import StockConfirmDialog from './StockConfirmDialog.jsx';
 import { buildStockChangeSummary } from '../utils/stockConfirmation.js';
+import { getShopDisplayName } from '../utils/shopLabels.js';
 
 const movementDate = (value) => {
   if (!value) return new Date(0);
@@ -53,6 +54,7 @@ function UpdateProducts({ onAddProduct, actor }) {
   const [products, setProducts] = useState([]);
   const [stockRows, setStockRows] = useState([]);
   const [inventoryShops, setInventoryShops] = useState([]);
+  const [existingShopIds, setExistingShopIds] = useState(new Set());
   const [stockScopeShopId, setStockScopeShopId] = useState('all');
   const [stockAdjustmentShopId, setStockAdjustmentShopId] = useState('');
   const [filteredProducts, setFilteredProducts] = useState([]);
@@ -323,6 +325,7 @@ function UpdateProducts({ onAddProduct, actor }) {
         setProducts(productsData);
         setStockRows(nextStockRows);
         setInventoryShops(nextShops);
+        setExistingShopIds(new Set(nextShops.map((shop) => shop.id)));
         setStockAdjustmentShopId((current) => (
           current || nextShops.find((shop) => shop.isMain)?.id || nextShops[0]?.id || ''
         ));
@@ -894,7 +897,13 @@ function UpdateProducts({ onAddProduct, actor }) {
                       {filteredMovements.map((movement) => (
                         <div className="inventory-movement" key={movement.id}>
                           <strong>{movement.change > 0 ? '+' : ''}{movement.change}</strong>
-                          <div><strong>{movement.type}</strong><span>{movement.note || 'No note'}</span></div>
+                          <div>
+                            <strong>{movement.type}</strong>
+                            <span>{movement.note || 'No note'}</span>
+                            {superAdmin && movement.shopId && (
+                              <span>{getShopDisplayName(movement.shopId, movement.shopName, existingShopIds)}</span>
+                            )}
+                          </div>
                           <span>{formatMovementDate(movement.createdAt)}</span>
                           <span>{movement.previousQty} → {movement.newQty}</span>
                         </div>

@@ -99,6 +99,7 @@ function StockConfirmDialog({ summary, onCancel, onConfirm, onRetry }) {
         )}
 
         <div className="stock-confirm-changes">
+          {summary.changes.length === 0 && <p>No stock quantities need to be moved or removed.</p>}
           {summary.changes.map((change, index) => (
             <article className="stock-confirm-product" key={`${change.productId}-${change.shopName}-${index}`}>
               <img

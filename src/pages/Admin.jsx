@@ -113,7 +113,7 @@ const Admin = () => {
       case "customers":
         return <Customers actor={{ firebaseUser, profile, shop }} />;
       case "shops":
-        return <Shops />;
+        return <Shops actor={{ firebaseUser, profile, shop }} />;
       case "stock-initialization":
         return <InitializeShopStock actor={{ firebaseUser, profile, shop }} />;
       case "transfers":

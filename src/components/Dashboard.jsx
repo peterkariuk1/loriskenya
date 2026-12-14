@@ -7,6 +7,7 @@ import { db } from '../../firebase/firebaseConfig';
 import { collection, getDocs, limit, onSnapshot, orderBy, query, Timestamp, where } from 'firebase/firestore';
 import { buildInventoryViewProducts } from '../utils/shopInventory.js';
 import { aggregateTodayPosSales, nairobiDayBounds } from '../utils/todayPosSales.js';
+import { getShopDisplayName } from '../utils/shopLabels.js';
 import RequestState from './RequestState.js';
 import '../styles/dashboard.css';
 
@@ -71,6 +72,8 @@ const Dashboard = ({ onNavigateToTab, actor }) => {
 
   useEffect(() => {
     refreshTodaySales();
+    let active = true;
+    let unsubscribeRecentOrders = () => {};
     const shopId = actor?.shop?.id;
     if (!superAdmin && !shopId) {
       setRecentOrders([]);
@@ -78,54 +81,82 @@ const Dashboard = ({ onNavigateToTab, actor }) => {
       setRecentOrdersError(new Error('Your assigned shop could not be verified.'));
       setMovementsError(new Error('Your assigned shop could not be verified.'));
       setMovementsLoading(false);
-      return undefined;
+      return () => { active = false; };
     }
     setRecentOrdersLoading(true);
-    const recentOrdersQuery = query(
-      collection(db, 'orders'),
-      ...(!superAdmin ? [where('shopId', '==', shopId), where('orderMethod', '==', 'pos')] : []),
-      orderBy('createdAt', 'desc'),
-      limit(5)
-    );
-    const unsubscribeRecentOrders = onSnapshot(recentOrdersQuery, (snapshot) => {
-      setRecentOrdersError(null);
-      setRecentOrdersLoading(false);
-      setRecentOrders(snapshot.docs.map((orderDoc) => {
-        const order = { id: orderDoc.id, ...orderDoc.data() };
-        const status = order.status || 'confirmed';
-        return {
-          id: order.orderNumber || order.id,
-          customer: order.shippingAddress?.fullName || order.customerName || 'Anonymous',
-          date: order.createdAt?.toDate ? order.createdAt.toDate().toISOString().split('T')[0] : (order.createdAt ? new Date(order.createdAt).toISOString().split('T')[0] : 'Unknown'),
-          total: `KSh ${(parseFloat(order.total) || 0).toLocaleString()}`,
-          status: status.charAt(0).toUpperCase() + status.slice(1)
-        };
-      }));
-    }, (err) => {
-      console.error('Error listening for recent orders:', err);
-      setRecentOrdersError(err);
-      setRecentOrdersLoading(false);
-    });
-
     setMovementsLoading(true);
     setMovementsError(null);
-    getDocs(query(
-      collection(db, 'stock_movements'),
-      ...(!superAdmin ? [where('shopId', '==', shopId)] : []),
-      orderBy('createdAt', 'desc'),
-      limit(10)
-    ))
-      .then((snapshot) => {
-        setStockMovements(snapshot.docs.map((item) => ({ id: item.id, ...item.data() })));
+    const loadRecentActivity = async () => {
+      try {
+        const [shopsSnapshot, movementsSnapshot] = await Promise.all([
+          superAdmin ? getDocs(collection(db, 'shops')) : Promise.resolve(null),
+          getDocs(query(
+            collection(db, 'stock_movements'),
+            ...(!superAdmin ? [where('shopId', '==', shopId)] : []),
+            orderBy('createdAt', 'desc'),
+            limit(10)
+          )),
+        ]);
+        if (!active) return;
+        const existingShopIds = new Set((shopsSnapshot?.docs || []).map((shopDoc) => shopDoc.id));
+        setStockMovements(movementsSnapshot.docs.map((item) => {
+          const movement = { id: item.id, ...item.data() };
+          return {
+            ...movement,
+            shopDisplayName: superAdmin
+              ? getShopDisplayName(movement.shopId, movement.shopName, existingShopIds)
+              : movement.shopName || actor?.shop?.name || '',
+          };
+        }));
         setMovementsError(null);
-      })
-      .catch((err) => {
+        const recentOrdersQuery = query(
+          collection(db, 'orders'),
+          ...(!superAdmin ? [where('shopId', '==', shopId), where('orderMethod', '==', 'pos')] : []),
+          orderBy('createdAt', 'desc'),
+          limit(5)
+        );
+        unsubscribeRecentOrders = onSnapshot(recentOrdersQuery, (snapshot) => {
+          setRecentOrdersError(null);
+          setRecentOrdersLoading(false);
+          setRecentOrders(snapshot.docs.map((orderDoc) => {
+            const order = { id: orderDoc.id, ...orderDoc.data() };
+            const status = order.status || 'confirmed';
+            return {
+              id: order.orderNumber || order.id,
+              customer: order.shippingAddress?.fullName || order.customerName || 'Anonymous',
+              shopDisplayName: superAdmin
+                ? getShopDisplayName(
+                  order.handledByShopId || order.shopId,
+                  order.handledByShopName || order.shopName,
+                  existingShopIds,
+                )
+                : order.handledByShopName || actor?.shop?.name || order.shopName || '',
+              date: order.createdAt?.toDate ? order.createdAt.toDate().toISOString().split('T')[0] : (order.createdAt ? new Date(order.createdAt).toISOString().split('T')[0] : 'Unknown'),
+              total: `KSh ${(parseFloat(order.total) || 0).toLocaleString()}`,
+              status: status.charAt(0).toUpperCase() + status.slice(1)
+            };
+          }));
+        }, (err) => {
+          console.error('Error listening for recent orders:', err);
+          setRecentOrdersError(err);
+          setRecentOrdersLoading(false);
+        });
+      } catch (err) {
+        if (!active) return;
         console.error('Error fetching stock movements:', err);
         setMovementsError(err);
-      })
-      .finally(() => setMovementsLoading(false));
-    return unsubscribeRecentOrders;
-  }, [activityRetry, actor?.shop?.id, refreshTodaySales, superAdmin]);
+        setRecentOrdersError(err);
+        setRecentOrdersLoading(false);
+      } finally {
+        if (active) setMovementsLoading(false);
+      }
+    };
+    loadRecentActivity();
+    return () => {
+      active = false;
+      unsubscribeRecentOrders();
+    };
+  }, [activityRetry, actor?.shop?.id, actor?.shop?.name, refreshTodaySales, superAdmin]);
 
   const fetchDashboardData = useCallback(async () => {
     setLoading(true);
@@ -351,9 +382,9 @@ const Dashboard = ({ onNavigateToTab, actor }) => {
         </section>
         <section className="dashboard-card stock-movements-card">
           <div className="card-header"><h3>Recent Stock Movements</h3></div>
-          {movementsError ? <RequestState error={movementsError} resource="recent stock movements" onRetry={() => setActivityRetry((current) => current + 1)} /> : movementsLoading ? <RequestState loading loadingMessage="Loading stock movements..." /> : stockMovements.length === 0 ? <RequestState isEmpty emptyMessage={`No stock records yet for ${actor?.shop?.name || 'all shops'}. Stock appears here after a transfer or when you add stock.`} /> : <div className="table-container"><table className="orders-table"><thead><tr><th>Time</th><th>Product</th><th>Change</th><th>Type</th><th>Stock</th><th>Note / who</th></tr></thead><tbody>{stockMovements.map((movement) => {
+          {movementsError ? <RequestState error={movementsError} resource="recent stock movements" onRetry={() => setActivityRetry((current) => current + 1)} /> : movementsLoading ? <RequestState loading loadingMessage="Loading stock movements..." /> : stockMovements.length === 0 ? <RequestState isEmpty emptyMessage={`No stock records yet for ${actor?.shop?.name || 'all shops'}. Stock appears here after a transfer or when you add stock.`} /> : <div className="table-container"><table className="orders-table"><thead><tr><th>Time</th><th>Product</th>{superAdmin && <th>Shop</th>}<th>Change</th><th>Type</th><th>Stock</th><th>Note / who</th></tr></thead><tbody>{stockMovements.map((movement) => {
             const date = movement.createdAt?.toDate ? movement.createdAt.toDate() : new Date(movement.createdAt || 0);
-            return <tr key={movement.id}><td>{Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('en-KE')}</td><td><a href={`/product/?pid=${encodeURIComponent(movement.productId || '')}`}>{movement.productName || movement.productId || 'Product'}</a></td><td>{Number(movement.change) > 0 ? '+' : ''}{movement.change}</td><td>{movement.type || '—'}</td><td>{movement.previousQty} → {movement.newQty}</td><td>{movement.note || '—'}{movement.createdBy ? ` · ${movement.createdBy}` : ''}</td></tr>;
+            return <tr key={movement.id}><td>{Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('en-KE')}</td><td><a href={`/product/?pid=${encodeURIComponent(movement.productId || '')}`}>{movement.productName || movement.productId || 'Product'}</a></td>{superAdmin && <td>{movement.shopDisplayName || '—'}</td>}<td>{Number(movement.change) > 0 ? '+' : ''}{movement.change}</td><td>{movement.type || '—'}</td><td>{movement.previousQty} → {movement.newQty}</td><td>{movement.note || '—'}{movement.createdBy ? ` · ${movement.createdBy}` : ''}</td></tr>;
           })}</tbody></table></div>}
         </section>
       </div>
@@ -377,6 +408,7 @@ const Dashboard = ({ onNavigateToTab, actor }) => {
                   <tr>
                     <th>Order ID</th>
                     <th>Customer</th>
+                    <th>Shop</th>
                     <th>Date</th>
                     <th>Total</th>
                     <th>Status</th>
@@ -387,6 +419,7 @@ const Dashboard = ({ onNavigateToTab, actor }) => {
                     <tr key={order.id}>
                       <td className="order-id">{order.id}</td>
                       <td>{order.customer}</td>
+                      <td>{order.shopDisplayName || '—'}</td>
                       <td>{order.date}</td>
                       <td>{order.total}</td>
                       <td>

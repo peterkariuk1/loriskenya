@@ -11,6 +11,7 @@ import {
 } from "firebase/firestore";
 import { db } from "../../firebase/firebaseConfig.js";
 import { canTransferStock, isSuperAdmin } from "../utils/adminAccess.js";
+import { getShopDisplayName } from "../utils/shopLabels.js";
 import RequestState from "./RequestState.js";
 import "../styles/stockTools.css";
 
@@ -56,7 +57,7 @@ function StockTransfers({ actor }) {
           setShops(snapshot.docs.map((shopDoc) => ({
             id: shopDoc.id,
             ...shopDoc.data(),
-          })).filter((shop) => shop.active === true));
+          })));
         }
       })
       .catch((loadError) => {
@@ -157,6 +158,8 @@ function StockTransfers({ actor }) {
       || String(transfer.productId || "").toLowerCase().includes(term)
     ));
   }, [productFilter, transfers]);
+  const existingShopIds = useMemo(() => new Set(shops.map((shop) => shop.id)), [shops]);
+  const activeShops = shops.filter((shop) => shop.active === true);
 
   if (!canView) {
     return <p className="stock-tool-message" role="alert">You do not have permission to view shop transfers.</p>;
@@ -188,7 +191,7 @@ function StockTransfers({ actor }) {
               <span>Shop</span>
               <select value={shopFilter} onChange={(event) => setShopFilter(event.target.value)}>
                 <option value="">All shops</option>
-                {shops.map((shop) => <option key={shop.id} value={shop.id}>{shop.name}</option>)}
+                {activeShops.map((shop) => <option key={shop.id} value={shop.id}>{shop.name}</option>)}
               </select>
             </label>
           )}
@@ -221,7 +224,11 @@ function StockTransfers({ actor }) {
               <article className="stock-transfer-record" key={transfer.id}>
                 <div className="stock-transfer-record-main">
                   <strong>{transfer.productName || transfer.productId}</strong>
-                  <span>{transfer.quantity} units · {transfer.fromShopName} → {transfer.toShopName}</span>
+                  <span>
+                    {transfer.quantity} units · {getShopDisplayName(transfer.fromShopId, transfer.fromShopName, existingShopIds)}
+                    {" → "}
+                    {getShopDisplayName(transfer.toShopId, transfer.toShopName, existingShopIds)}
+                  </span>
                   <small>{formatDate(transfer.createdAt)} · By {transfer.createdByName || transfer.createdBy}</small>
                   {transfer.note && <small>Note: {transfer.note}</small>}
                 </div>

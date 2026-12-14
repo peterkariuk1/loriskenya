@@ -12,6 +12,7 @@ import {
   where
 } from 'firebase/firestore';
 import { db } from '../../firebase/firebaseConfig';
+import { getShopDisplayName } from '../utils/shopLabels.js';
 import { normalizeKenyanPhone } from '../utils/phone';
 import { normalizeCustomerPhone, validateCustomerPhoneInput } from '../utils/customerPhone.js';
 import { isSuperAdmin } from '../utils/adminAccess.js';
@@ -116,7 +117,7 @@ function Customers({ actor }) {
       const shopId = actor?.shop?.id;
       const superAdmin = isSuperAdmin(actor?.profile);
       if (!superAdmin && !shopId) throw new Error('Your assigned shop could not be verified.');
-      const [customersSnapshot, ordersSnapshot] = await Promise.all([
+      const [customersSnapshot, ordersSnapshot, shopsSnapshot] = await Promise.all([
         superAdmin
           ? getDocs(collection(db, 'pos_customers'))
           : getDocs(query(collection(db, 'pos_customers'), where('shopId', '==', shopId))),
@@ -126,12 +127,17 @@ function Customers({ actor }) {
             collection(db, 'orders'),
             where('shopId', '==', shopId),
             where('orderMethod', '==', 'pos')
-          ))
+          )),
+        superAdmin ? getDocs(collection(db, 'shops')) : Promise.resolve(null),
       ]);
+      const existingShopIds = new Set((shopsSnapshot?.docs || []).map((shopDoc) => shopDoc.id));
 
       const ordersData = ordersSnapshot.docs.map((orderDoc) => ({
         id: orderDoc.id,
         ...orderDoc.data(),
+        shopDisplayName: superAdmin
+          ? getShopDisplayName(orderDoc.data().shopId || orderDoc.data().handledByShopId, orderDoc.data().shopName || orderDoc.data().handledByShopName, existingShopIds)
+          : orderDoc.data().shopName || orderDoc.data().handledByShopName || '',
         date: toDate(orderDoc.data().createdAt)
       }));
       const ordersByUser = ordersData.reduce((result, order) => {
@@ -167,6 +173,10 @@ function Customers({ actor }) {
           return {
             id: customerDoc.id,
             ...data,
+            isDeletedShop: superAdmin && Boolean(data.shopId) && !existingShopIds.has(data.shopId),
+            shopDisplayName: superAdmin && data.shopId
+              ? getShopDisplayName(data.shopId, data.shopName, existingShopIds)
+              : data.shopName || '',
             firstName,
             secondName,
             whatsappNumber: storedPhone,
@@ -524,7 +534,7 @@ function Customers({ actor }) {
             </tr></thead>
             <tbody>{filteredCustomers.map((customer) => (
               <tr key={customer.id} onClick={() => openCustomerDetails(customer)}>
-                <td className="customer-name-cell"><div className="customer-avatar">{(customer.firstName || '?').charAt(0).toUpperCase()}</div><div><div className="customer-name">{customerName(customer)}</div><div className="customer-id">{customer.id}</div></div></td>
+                <td className="customer-name-cell"><div className="customer-avatar">{(customer.firstName || '?').charAt(0).toUpperCase()}</div><div><div className="customer-name">{customerName(customer)}</div>{customer.shopDisplayName && <div className="customer-id">{customer.shopDisplayName}</div>}<div className="customer-id">{customer.id}</div></div></td>
                 <td><div className="contact-info"><FiPhone /> {customer.whatsappNumber || customer.phone || 'Not provided'}</div></td>
                 <td>{customer.periodOrders.length} <span className="period-hint">({customer.orderCount} all time)</span></td>
                 <td>{formatCurrency(dateRange ? customer.periodRevenue : customer.lifetimeValue)}{dateRange && <div className="period-hint">in selected period</div>}</td>
@@ -542,7 +552,11 @@ function Customers({ actor }) {
           <div className="customer-modal" onClick={(event) => event.stopPropagation()}>
             <div className="modal-header"><div className="customer-modal-avatar">{(selectedCustomer.firstName || '?').charAt(0).toUpperCase()}</div><div><h3>{customerName(selectedCustomer)}</h3><p className="customer-since">Client since {formatDate(selectedCustomer.joinDate)}</p></div><button className="modal-close" onClick={closeOverlays} aria-label="Close details"><FiX /></button></div>
             <div className="modal-body">
-              <form className="customer-edit-form" onSubmit={handleCustomerEdit}>
+              {selectedCustomer.isDeletedShop ? (
+                <p className="history-empty">
+                  Historical POS customer from {selectedCustomer.shopDisplayName}. This record is retained and read-only.
+                </p>
+              ) : <form className="customer-edit-form" onSubmit={handleCustomerEdit}>
                 <h4>Edit customer</h4>
                 <label htmlFor="edit-customer-first-name">First name</label>
                 <input id="edit-customer-first-name" value={editCustomerForm.firstName || ''} onChange={(event) => setEditCustomerForm({ ...editCustomerForm, firstName: event.target.value })} />
@@ -554,9 +568,9 @@ function Customers({ actor }) {
                 <small>Phone numbers are part of shop-specific customer IDs and cannot be changed here.</small>
                 {editCustomerMessage && <div className={`form-message ${editCustomerMessage.type}`} role="alert">{editCustomerMessage.text}</div>}
                 <button type="submit" className="save-client-btn" disabled={editCustomerSaving}>{editCustomerSaving ? 'Saving...' : 'Save changes'}</button>
-              </form>
-              <div className="detail-section"><h4>Client Information</h4><div className="detail-row"><div className="detail-label"><FiPhone /> WhatsApp</div><div className="detail-value">{selectedCustomer.whatsappNumber || selectedCustomer.phone || 'Not provided'}</div></div><div className="detail-row"><div className="detail-label">Lifetime Spend</div><div className="detail-value">{formatCurrency(selectedCustomer.lifetimeValue)}</div></div><div className="detail-row"><div className="detail-label">Loyalty Points</div><div className="detail-value">{selectedCustomer.loyaltyPoints.toLocaleString('en-KE')}</div></div></div>
-              <div className="detail-section"><h4>Purchase History</h4>{selectedCustomer.orders.length === 0 ? <p className="history-empty">No purchases recorded for this client.</p> : <div className="purchase-history">{selectedCustomer.orders.map((order) => <div className="purchase-row" key={order.id}><div><strong>{order.id}</strong><span>{formatDate(order.date)}</span></div><strong>{formatCurrency(order.total)}</strong></div>)}</div>}</div>
+              </form>}
+              <div className="detail-section"><h4>Client Information</h4>{selectedCustomer.shopDisplayName && <div className="detail-row"><div className="detail-label">Shop</div><div className="detail-value">{selectedCustomer.shopDisplayName}</div></div>}<div className="detail-row"><div className="detail-label"><FiPhone /> WhatsApp</div><div className="detail-value">{selectedCustomer.whatsappNumber || selectedCustomer.phone || 'Not provided'}</div></div><div className="detail-row"><div className="detail-label">Lifetime Spend</div><div className="detail-value">{formatCurrency(selectedCustomer.lifetimeValue)}</div></div><div className="detail-row"><div className="detail-label">Loyalty Points</div><div className="detail-value">{selectedCustomer.loyaltyPoints.toLocaleString('en-KE')}</div></div></div>
+              <div className="detail-section"><h4>Purchase History</h4>{selectedCustomer.orders.length === 0 ? <p className="history-empty">No purchases recorded for this client.</p> : <div className="purchase-history">{selectedCustomer.orders.map((order) => <div className="purchase-row" key={order.id}><div><strong>{order.id}</strong><span>{formatDate(order.date)}</span>{order.shopDisplayName && <span>{order.shopDisplayName}</span>}</div><strong>{formatCurrency(order.total)}</strong></div>)}</div>}</div>
             </div>
             <div className="modal-footer"><button className="close-btn" onClick={closeOverlays}>Close</button></div>
           </div>

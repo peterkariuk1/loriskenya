@@ -33,6 +33,14 @@ service cloud.firestore {
       return /databases/$(database)/documents/stock_transfers/$(transferId);
     }
 
+    function closurePath(shopId) {
+      return /databases/$(database)/documents/shop_closures/$(shopId);
+    }
+
+    function closureItemPath(shopId, productId) {
+      return /databases/$(database)/documents/shop_closures/$(shopId)/items/$(productId);
+    }
+
     function orderPath(orderId) {
       return /databases/$(database)/documents/orders/$(orderId);
     }
@@ -99,9 +107,15 @@ service cloud.firestore {
         && permissions.products.editProduct is bool;
     }
 
-    function validShopData(data) {
+    function closurePlanMatchesAfter(shopId) {
+      return existsAfter(closurePath(shopId))
+        && getAfter(closurePath(shopId)).data.sourceShopId == shopId
+        && getAfter(closurePath(shopId)).data.phase == "preparing";
+    }
+
+    function validShopData(shopId, data) {
       return data.keys().hasOnly([
-          "name", "active", "isMain", "permissions", "createdAt", "updatedAt"
+          "name", "active", "isMain", "permissions", "createdAt", "updatedAt", "status"
         ])
         && data.keys().hasAll([
           "name", "active", "isMain", "permissions", "createdAt", "updatedAt"
@@ -113,7 +127,185 @@ service cloud.firestore {
         && data.isMain is bool
         && validPermissions(data.permissions)
         && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && data.updatedAt is timestamp
+        && data.get("status", "active") in ["active", "closing"]
+        && (
+          data.get("status", "active") != "closing"
+          || (!data.active && !data.isMain && closurePlanMatchesAfter(shopId))
+        );
+    }
+
+    function validShopClosureCreate(shopId, closure) {
+      return closure.keys().hasOnly([
+          "sourceShopId", "sourceShopName", "option", "destinationShopId",
+          "destinationShopName", "phase", "totalProducts", "totalUnits",
+          "completedProducts", "createdBy", "createdByName", "createdAt", "updatedAt"
+        ])
+        && closure.keys().hasAll([
+          "sourceShopId", "sourceShopName", "option", "destinationShopId",
+          "destinationShopName", "phase", "totalProducts", "totalUnits",
+          "completedProducts", "createdBy", "createdByName", "createdAt", "updatedAt"
+        ])
+        && isSuperAdmin()
+        && closure.sourceShopId == shopId
+        && closure.sourceShopName is string
+        && closure.option in ["remove", "transfer"]
+        && closure.phase == "preparing"
+        && closure.totalProducts is int
+        && closure.totalProducts >= 0
+        && closure.totalUnits is int
+        && closure.totalUnits >= 0
+        && closure.completedProducts == 0
+        && closure.createdBy == request.auth.uid
+        && closure.createdByName is string
+        && closure.createdAt is timestamp
+        && closure.updatedAt is timestamp
+        && existsAfter(shopPath(shopId))
+        && getAfter(shopPath(shopId)).data.active == false
+        && getAfter(shopPath(shopId)).data.status == "closing"
+        && getAfter(shopPath(shopId)).data.isMain == false
+        && existsAfter(shopDirectoryPath(shopId))
+        && getAfter(shopDirectoryPath(shopId)).data.active == false
+        && (
+          (closure.option == "remove"
+            && closure.destinationShopId == null
+            && closure.destinationShopName == null)
+          || (
+            closure.option == "transfer"
+            && closure.destinationShopId is string
+            && closure.destinationShopId != shopId
+            && closure.destinationShopName is string
+            && isActiveShop(closure.destinationShopId)
+          )
+        );
+    }
+
+    function validShopClosureUpdate(shopId) {
+      let data = request.resource.data;
+      return isSuperAdmin()
+        && data.keys().hasOnly([
+          "sourceShopId", "sourceShopName", "option", "destinationShopId",
+          "destinationShopName", "phase", "totalProducts", "totalUnits",
+          "completedProducts", "createdBy", "createdByName", "createdAt",
+          "updatedAt", "completedAt", "verification", "lastError"
+        ])
+        && data.diff(resource.data).affectedKeys().hasOnly([
+          "phase", "totalProducts", "totalUnits", "completedProducts",
+          "updatedAt", "completedAt", "verification", "lastError"
+        ])
+        && data.sourceShopId == shopId
+        && data.sourceShopId == resource.data.sourceShopId
+        && data.sourceShopName == resource.data.sourceShopName
+        && data.option == resource.data.option
+        && data.destinationShopId == resource.data.destinationShopId
+        && data.destinationShopName == resource.data.destinationShopName
+        && data.createdBy == resource.data.createdBy
+        && data.createdAt == resource.data.createdAt
+        && data.totalProducts is int
+        && data.totalProducts >= 0
+        && data.totalUnits is int
+        && data.totalUnits >= 0
+        && data.completedProducts is int
+        && data.completedProducts >= 0
+        && data.completedProducts <= data.totalProducts
+        && (
+          resource.data.phase == "preparing"
+          || (
+            data.totalProducts == resource.data.totalProducts
+            && data.totalUnits == resource.data.totalUnits
+          )
+        )
+        && (
+          data.completedProducts == resource.data.completedProducts
+          || data.completedProducts == resource.data.completedProducts + 1
+        )
+        && (
+          resource.data.phase == "processing"
+          || data.completedProducts == resource.data.completedProducts
+        )
+        && data.updatedAt is timestamp
+        && data.phase in ["preparing", "processing", "finalizing", "complete"]
+        && (data.phase != "finalizing" || data.completedProducts == data.totalProducts)
+        && (data.phase != "complete" || data.completedProducts == data.totalProducts)
+        && (
+          data.phase == resource.data.phase
+          || (resource.data.phase == "preparing" && data.phase == "processing")
+          || (resource.data.phase == "processing" && data.phase == "finalizing")
+          || (resource.data.phase == "finalizing" && data.phase == "complete")
+        )
+        && (!("lastError" in data) || (data.lastError is string && data.lastError.size() <= 1000))
+        && (!("completedAt" in data) || data.completedAt is timestamp)
+        && (!("verification" in data) || data.verification is map);
+    }
+
+    function validClosureItemCreate(shopId, productId, item) {
+      return isSuperAdmin()
+        && item.keys().hasOnly([
+          "productId", "productName", "productImage", "quantity", "status",
+          "sourceMovementId", "destinationMovementId", "transferId", "createdBy", "createdAt"
+        ])
+        && item.keys().hasAll([
+          "productId", "productName", "productImage", "quantity", "status",
+          "sourceMovementId", "destinationMovementId", "transferId", "createdBy", "createdAt"
+        ])
+        && item.productId == productId
+        && item.productName is string
+        && item.productImage is string
+        && item.quantity is int
+        && item.quantity > 0
+        && item.status == "pending"
+        && item.sourceMovementId is string
+        && item.destinationMovementId is string
+        && item.transferId is string
+        && item.createdBy == request.auth.uid
+        && item.createdAt is timestamp
+        && exists(closurePath(shopId))
+        && get(closurePath(shopId)).data.phase == "preparing"
+        && exists(stockPath(shopId, productId))
+        && get(stockPath(shopId, productId)).data.quantity == item.quantity
+        && exists(productPath(productId));
+    }
+
+    function validClosureItemUpdate(shopId, productId) {
+      let data = request.resource.data;
+      return isSuperAdmin()
+        && resource.data.status == "pending"
+        && data.status == "processed"
+        && data.diff(resource.data).affectedKeys().hasOnly([
+          "status", "sourceBefore", "sourceAfter", "destinationBefore",
+          "destinationAfter", "productTotalBefore", "productTotalAfter", "processedAt"
+        ])
+        && data.productId == productId
+        && data.productName == resource.data.productName
+        && data.quantity == resource.data.quantity
+        && data.sourceMovementId == resource.data.sourceMovementId
+        && data.destinationMovementId == resource.data.destinationMovementId
+        && data.transferId == resource.data.transferId
+        && data.sourceBefore is int
+        && data.sourceBefore == data.quantity
+        && data.sourceAfter == 0
+        && data.productTotalBefore is int
+        && data.productTotalAfter is int
+        && data.productTotalBefore >= data.productTotalAfter
+        && data.processedAt is timestamp
+        && exists(closurePath(shopId))
+        && get(closurePath(shopId)).data.phase == "processing"
+        && (
+          (
+            get(closurePath(shopId)).data.option == "remove"
+            && data.productTotalAfter == data.productTotalBefore - data.quantity
+            && !("destinationBefore" in data)
+            && !("destinationAfter" in data)
+          )
+          || (
+            get(closurePath(shopId)).data.option == "transfer"
+            && data.destinationBefore is int
+            && data.destinationBefore >= 0
+            && data.destinationAfter is int
+            && data.destinationAfter == data.destinationBefore + data.quantity
+            && data.productTotalAfter == data.productTotalBefore
+          )
+        );
     }
 
     function directoryMatchesAfter(shopId, name, active) {
@@ -205,6 +397,32 @@ service cloud.firestore {
         );
     }
 
+    function validClosureStockAfter(shopId, productId, previousQty, data) {
+        return isSuperAdmin()
+          && data.quantity == 0
+          && existsAfter(closurePath(shopId))
+          && getAfter(closurePath(shopId)).data.phase == "processing"
+          && getAfter(closurePath(shopId)).data.sourceShopId == shopId
+          && existsAfter(closureItemPath(shopId, productId))
+          && getAfter(closureItemPath(shopId, productId)).data.status == "processed"
+          && getAfter(closureItemPath(shopId, productId)).data.quantity == previousQty
+          && getAfter(closureItemPath(shopId, productId)).data.sourceAfter == 0
+          && (
+            (
+              getAfter(closurePath(shopId)).data.option == "remove"
+              && data.lastOperationType == "shop_closure"
+              && data.lastOperationId
+                == getAfter(closureItemPath(shopId, productId)).data.sourceMovementId
+            )
+            || (
+              getAfter(closurePath(shopId)).data.option == "transfer"
+              && data.lastOperationType == "transfer_out"
+              && data.lastOperationId
+                == getAfter(closureItemPath(shopId, productId)).data.transferId
+            )
+          );
+    }
+
     function validStockRecord(stockId, shopId, productId, previousQty) {
       let data = request.resource.data;
       return data.keys().hasOnly([
@@ -246,6 +464,9 @@ service cloud.firestore {
             && get(shopPath(shopId)).data.isMain == true
             && previousQty == 0
             && initialStockMovementAfterMatches(data.lastOperationId, shopId, productId, data.quantity))
+          ||
+          (data.lastOperationType in ["shop_closure", "transfer_out"]
+            && validClosureStockAfter(shopId, productId, previousQty, data))
         );
     }
 
@@ -281,6 +502,22 @@ service cloud.firestore {
         && (isSuperAdmin() || getAfter(movementPathValue).data.shopId == currentShopId());
     }
 
+    function validProductClosureUpdate(productId) {
+      let shopId = request.resource.data.stockOperationId;
+      let itemPathValue = closureItemPath(shopId, productId);
+      return request.resource.data.stockOperationType == "shop_closure"
+        && isSuperAdmin()
+        && existsAfter(closurePath(shopId))
+        && getAfter(closurePath(shopId)).data.phase == "processing"
+        && getAfter(closurePath(shopId)).data.option == "remove"
+        && existsAfter(itemPathValue)
+        && getAfter(itemPathValue).data.status == "processed"
+        && getAfter(itemPathValue).data.productTotalBefore == resource.data.stockQuantity
+        && getAfter(itemPathValue).data.productTotalAfter == request.resource.data.stockQuantity
+        && getAfter(itemPathValue).data.productTotalAfter
+          == getAfter(itemPathValue).data.productTotalBefore - getAfter(itemPathValue).data.quantity;
+    }
+
     function validNewProductData(data) {
       return data.stockQuantity is number
         && data.stockQuantity == 0
@@ -300,6 +537,7 @@ service cloud.firestore {
         && (
           validProductSaleUpdate(productId)
           || validProductAdjustmentUpdate(productId)
+          || validProductClosureUpdate(productId)
         );
     }
 
@@ -328,7 +566,8 @@ service cloud.firestore {
         && movement.productTotalAfter is number
         && movement.productTotalAfter >= 0
         && movement.type in [
-          "Restock/Add", "Remove/Correction", "sale", "transfer_out", "transfer_in", "initial_stock"
+          "Restock/Add", "Remove/Correction", "sale", "transfer_out", "transfer_in",
+          "initial_stock", "shop_deleted_removed"
         ]
         && (!("shopName" in movement) || movement.shopName is string)
         && movement.note is string
@@ -337,6 +576,45 @@ service cloud.firestore {
         && movement.createdAt is timestamp
         && movement.operationId is string
         && movement.operationId.size() > 0;
+    }
+
+    function validClosureRemovalMovement(movementId, movement) {
+      let shopId = movement.shopId;
+      let itemPathValue = closureItemPath(shopId, movement.productId);
+      return isSuperAdmin()
+        && movement.type == "shop_deleted_removed"
+        && movement.operationId == movementId
+        && exists(shopPath(shopId))
+        && get(shopPath(shopId)).data.active == false
+        && get(shopPath(shopId)).data.status == "closing"
+        && exists(closurePath(shopId))
+        && get(closurePath(shopId)).data.phase == "processing"
+        && get(closurePath(shopId)).data.option == "remove"
+        && existsAfter(itemPathValue)
+        && getAfter(itemPathValue).data.status == "processed"
+        && getAfter(itemPathValue).data.sourceMovementId == movementId
+        && movement.productId == getAfter(itemPathValue).data.productId
+        && movement.change == 0 - getAfter(itemPathValue).data.quantity
+        && movement.previousQty == getAfter(itemPathValue).data.quantity
+        && movement.newQty == 0
+        && movement.productTotalBefore == getAfter(itemPathValue).data.productTotalBefore
+        && movement.productTotalAfter == getAfter(itemPathValue).data.productTotalAfter;
+    }
+
+    function validClosingShopTransferOut(movement) {
+      let shopId = movement.shopId;
+      let itemPathValue = closureItemPath(shopId, movement.productId);
+      return isSuperAdmin()
+        && movement.type == "transfer_out"
+        && exists(shopPath(shopId))
+        && get(shopPath(shopId)).data.active == false
+        && get(shopPath(shopId)).data.status == "closing"
+        && exists(closurePath(shopId))
+        && get(closurePath(shopId)).data.phase == "processing"
+        && get(closurePath(shopId)).data.option == "transfer"
+        && existsAfter(itemPathValue)
+        && getAfter(itemPathValue).data.status == "processed"
+        && getAfter(itemPathValue).data.transferId == movement.operationId;
     }
 
     function movementMatchesTransfer(movement, transferId, movementType, shopId, previousQty, nextQty) {
@@ -353,8 +631,15 @@ service cloud.firestore {
 
     function validMovementCreate(movementId, movement) {
       return validStockMovementData(movement)
-        && isActiveShop(movement.shopId)
         && (
+          isActiveShop(movement.shopId)
+          || validClosureRemovalMovement(movementId, movement)
+          || validClosingShopTransferOut(movement)
+        )
+        && (
+          (movement.type == "shop_deleted_removed"
+            && validClosureRemovalMovement(movementId, movement))
+          ||
           (movement.type in ["Restock/Add", "Remove/Correction"]
             && movement.operationId == movementId
             && canEditStockFor(movement.shopId)
@@ -413,7 +698,8 @@ service cloud.firestore {
       return transfer.keys().hasOnly([
           "productId", "productName", "fromShopId", "fromShopName", "toShopId",
           "toShopName", "quantity", "note", "createdBy", "createdByName", "createdAt",
-          "fromBefore", "fromAfter", "toBefore", "toAfter", "fromMovementId", "toMovementId"
+          "fromBefore", "fromAfter", "toBefore", "toAfter", "fromMovementId", "toMovementId",
+          "closureId"
         ])
         && transfer.keys().hasAll([
           "productId", "productName", "fromShopId", "fromShopName", "toShopId",
@@ -427,8 +713,26 @@ service cloud.firestore {
         && transfer.toShopId is string
         && transfer.toShopName is string
         && transfer.fromShopId != transfer.toShopId
-        && isActiveShop(transfer.fromShopId)
         && isActiveShop(transfer.toShopId)
+        && (
+          (!("closureId" in transfer) && isActiveShop(transfer.fromShopId))
+          || (
+            "closureId" in transfer
+            && isSuperAdmin()
+            && transfer.closureId == transfer.fromShopId
+            && exists(closurePath(transfer.closureId))
+            && get(closurePath(transfer.closureId)).data.phase == "processing"
+            && get(closurePath(transfer.closureId)).data.option == "transfer"
+            && get(closurePath(transfer.closureId)).data.destinationShopId == transfer.toShopId
+            && exists(shopPath(transfer.fromShopId))
+            && get(shopPath(transfer.fromShopId)).data.active == false
+            && get(shopPath(transfer.fromShopId)).data.status == "closing"
+            && existsAfter(closureItemPath(transfer.closureId, transfer.productId))
+            && getAfter(closureItemPath(transfer.closureId, transfer.productId)).data.status == "processed"
+            && getAfter(closureItemPath(transfer.closureId, transfer.productId)).data.transferId == transferId
+            && getAfter(closureItemPath(transfer.closureId, transfer.productId)).data.quantity == transfer.quantity
+          )
+        )
         && exists(productPath(transfer.productId))
         && get(productPath(transfer.productId)).data.name == transfer.productName
         && get(shopPath(transfer.fromShopId)).data.name == transfer.fromShopName
@@ -583,9 +887,14 @@ service cloud.firestore {
         || (isShopAdmin() && currentShopId() == shopId);
       allow list: if isSuperAdmin();
       allow create, update: if isSuperAdmin()
-        && validShopData(request.resource.data)
+        && validShopData(shopId, request.resource.data)
         && directoryMatchesAfter(shopId, request.resource.data.name, request.resource.data.active);
-      allow delete: if false;
+      allow delete: if isSuperAdmin()
+        && resource.data.isMain == false
+        && resource.data.active == false
+        && resource.data.status == "closing"
+        && exists(closurePath(shopId))
+        && get(closurePath(shopId)).data.phase == "finalizing";
     }
 
     match /shop_directory/{shopId} {
@@ -599,7 +908,26 @@ service cloud.firestore {
         && existsAfter(shopPath(shopId))
         && getAfter(shopPath(shopId)).data.name == request.resource.data.name
         && getAfter(shopPath(shopId)).data.active == request.resource.data.active;
+      allow delete: if isSuperAdmin()
+        && exists(closurePath(shopId))
+        && get(closurePath(shopId)).data.phase == "finalizing"
+        && exists(shopPath(shopId))
+        && get(shopPath(shopId)).data.status == "closing"
+        && get(shopPath(shopId)).data.active == false;
+    }
+
+    match /shop_closures/{shopId} {
+      allow get, list: if isSuperAdmin();
+      allow create: if validShopClosureCreate(shopId, request.resource.data);
+      allow update: if validShopClosureUpdate(shopId);
       allow delete: if false;
+
+      match /items/{productId} {
+        allow get, list: if isSuperAdmin();
+        allow create: if validClosureItemCreate(shopId, productId, request.resource.data);
+        allow update: if validClosureItemUpdate(shopId, productId);
+        allow delete: if false;
+      }
     }
 
     match /products/{productId} {
@@ -778,6 +1106,10 @@ service cloud.firestore {
             && initialStockMovementAfterMatches(
               data.lastOperationId, data.shopId, data.productId, data.quantity
             )
+          )
+          || (
+            data.lastOperationType in ["shop_closure", "transfer_out"]
+            && validClosureStockAfter(shopId, productId, previousQty, data)
           );
       }
 
@@ -793,11 +1125,22 @@ service cloud.firestore {
         && request.resource.data.shopId == resource.data.shopId
         && request.resource.data.productId == resource.data.productId
         && validStockRecord(stockId, resource.data.shopId, resource.data.productId, resource.data.quantity)
-        && isActiveShop(resource.data.shopId)
+        && (
+          isActiveShop(resource.data.shopId)
+          || validClosureStockAfter(
+            resource.data.shopId, resource.data.productId, resource.data.quantity, request.resource.data
+          )
+        )
         && validStockOperation(
           resource.data.shopId, resource.data.productId, resource.data.quantity
         );
-      allow delete: if false;
+      allow delete: if isSuperAdmin()
+        && resource.data.shopId is string
+        && exists(closurePath(resource.data.shopId))
+        && get(closurePath(resource.data.shopId)).data.phase == "finalizing"
+        && exists(shopPath(resource.data.shopId))
+        && get(shopPath(resource.data.shopId)).data.active == false
+        && get(shopPath(resource.data.shopId)).data.status == "closing";
     }
 
     match /stock_movements/{movementId} {

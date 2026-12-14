@@ -6,6 +6,7 @@ import { BiSearch, BiExport, BiRefresh, BiX } from "react-icons/bi";
 import { FaBox, FaCheckCircle, FaTruck, FaPhoneAlt } from "react-icons/fa";
 import { MdEmail, MdLocationOn } from "react-icons/md";
 import { isSuperAdmin } from "../utils/adminAccess.js";
+import { getShopDisplayName } from "../utils/shopLabels.js";
 import RequestState from "./RequestState.js";
 
 const AdminOrders = ({ actor }) => {
@@ -43,7 +44,11 @@ const AdminOrders = ({ actor }) => {
         ...(!isSuperAdmin(actor?.profile) ? [where("handledByShopId", "==", shopId)] : []),
         orderBy("createdAt", "desc")
       );
-      const querySnapshot = await getDocs(q);
+      const [querySnapshot, shopsSnapshot] = await Promise.all([
+        getDocs(q),
+        isSuperAdmin(actor?.profile) ? getDocs(collection(db, "shops")) : Promise.resolve(null),
+      ]);
+      const existingShopIds = new Set((shopsSnapshot?.docs || []).map((shop) => shop.id));
       
       const ongoing = [];
       const delivered = [];
@@ -53,6 +58,13 @@ const AdminOrders = ({ actor }) => {
           id: doc.id,
           ...doc.data(),
         };
+        orderData.shopDisplayName = isSuperAdmin(actor?.profile)
+          ? getShopDisplayName(
+            orderData.handledByShopId || orderData.shopId,
+            orderData.handledByShopName || orderData.shopName,
+            existingShopIds,
+          )
+          : orderData.handledByShopName || actor?.shop?.name || orderData.shopName || "";
         
         if (orderData.createdAt) {
           const date = orderData.createdAt.toDate 
@@ -97,7 +109,7 @@ const AdminOrders = ({ actor }) => {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [actor?.profile, actor?.shop?.id]);
+  }, [actor?.profile, actor?.shop?.id, actor?.shop?.name]);
   
   useEffect(() => {
     fetchOrders();
@@ -406,6 +418,7 @@ const AdminOrders = ({ actor }) => {
                 </th>
                 <th>Order ID</th>
                 <th>Customer</th>
+                <th>Shop</th>
                 <th>Date</th>
                 <th>Items</th>
                 <th>Total</th>
@@ -431,6 +444,7 @@ const AdminOrders = ({ actor }) => {
                         {order.userEmail && <span className="customer-email">{order.userEmail}</span>}
                       </div>
                     </td>
+                    <td>{order.shopDisplayName || "—"}</td>
                     <td>{order.createdAtFormatted}</td>
                     <td>{order.items?.length || 0} items</td>
                     <td className="order-total">{order.totalFormatted}</td>
@@ -473,7 +487,7 @@ const AdminOrders = ({ actor }) => {
                   
                   {expandedOrder === order.id && (
                     <tr className="order-details-row">
-                      <td colSpan="8">
+                      <td colSpan="9">
                         <div className="expanded-details">
                           <div className="details-grid">
                             <div className="details-section customer-details">

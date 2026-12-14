@@ -3,6 +3,7 @@ import { collection, getDocs, orderBy, query, where } from "firebase/firestore";
 import { FiMessageCircle, FiRefreshCw } from "react-icons/fi";
 import { db } from "../../firebase/firebaseConfig";
 import { isSuperAdmin } from "../utils/adminAccess.js";
+import { getShopDisplayName } from "../utils/shopLabels.js";
 import RequestState from "./RequestState.js";
 import { toWhatsAppPhone } from "../utils/phone";
 import { formatReceiptItems, getReceiptGreeting, getReceiptOfferLine, getSaleDiscountAmount } from "../utils/receipt.js";
@@ -40,12 +41,25 @@ function AllSales({ actor }) {
     try {
       const shopId = actor?.shop?.id;
       if (!superAdmin && !shopId) throw new Error("Your assigned shop could not be verified.");
-      const snapshot = await getDocs(query(
-        collection(db, "orders"),
-        ...(!superAdmin ? [where("shopId", "==", shopId), where("orderMethod", "==", "pos")] : [where("orderMethod", "==", "pos")]),
-        orderBy("createdAt", "desc")
-      ));
-      setSales(snapshot.docs.map((sale) => ({ id: sale.id, ...sale.data() })));
+      const [snapshot, shopsSnapshot] = await Promise.all([
+        getDocs(query(
+          collection(db, "orders"),
+          ...(!superAdmin ? [where("shopId", "==", shopId), where("orderMethod", "==", "pos")] : [where("orderMethod", "==", "pos")]),
+          orderBy("createdAt", "desc")
+        )),
+        superAdmin ? getDocs(collection(db, "shops")) : Promise.resolve(null),
+      ]);
+      const existingShopIds = new Set((shopsSnapshot?.docs || []).map((shop) => shop.id));
+      setSales(snapshot.docs.map((sale) => {
+        const data = sale.data();
+        return {
+          id: sale.id,
+          ...data,
+          shopDisplayName: superAdmin
+            ? getShopDisplayName(data.shopId, data.shopName, existingShopIds)
+            : data.shopName || "",
+        };
+      }));
     } catch (loadError) {
       console.error("Unable to load sales:", loadError);
       setError(loadError);
@@ -90,10 +104,11 @@ function AllSales({ actor }) {
       ) : (
         <div className="sales-history-table">
           <table>
-            <thead><tr><th>Receipt</th><th>Date</th><th>Customer</th><th>Payment</th><th>Total</th><th>Receipt</th></tr></thead>
+            <thead><tr><th>Receipt</th><th>Date</th><th>Shop</th><th>Customer</th><th>Payment</th><th>Total</th><th>Receipt</th></tr></thead>
             <tbody>{sales.map((sale) => <tr key={sale.id}>
               <td>{sale.receiptNumber}</td>
               <td>{formatDate(sale.createdAt)}</td>
+              <td>{sale.shopDisplayName || "—"}</td>
               <td>{sale.customerName || "Walk-in"}<small>{sale.customerPhone || ""}</small></td>
               <td>{String(sale.paymentMethod || "—").toUpperCase()}</td>
               <td>{formatPrice(sale.total)}</td>

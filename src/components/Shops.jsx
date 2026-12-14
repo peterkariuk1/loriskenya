@@ -12,6 +12,7 @@ import {
 } from "firebase/firestore";
 import { FiEdit, FiPlus, FiSearch } from "react-icons/fi";
 import { db } from "../../firebase/firebaseConfig.js";
+import ShopDeletionManager from "./ShopDeletionManager.jsx";
 import "../styles/shops.css";
 
 const createDefaultPermissions = () => ({
@@ -44,7 +45,7 @@ const getUserSearchText = (user) => [
   user.whatsappNumber,
 ].filter(Boolean).join(" ").toLowerCase();
 
-function Shops() {
+function Shops({ actor }) {
   const [shops, setShops] = useState([]);
   const [users, setUsers] = useState([]);
   const [selectedShopId, setSelectedShopId] = useState("");
@@ -110,6 +111,7 @@ function Shops() {
   }, []);
 
   const selectedShop = shops.find((item) => item.id === selectedShopId) || null;
+  const selectedShopClosing = selectedShop?.status === "closing";
   const assignedAdmins = users.filter((user) => (
     user.role === "admin" && user.shopId === selectedShopId && user.source !== "internal-client"
   ));
@@ -228,7 +230,7 @@ function Shops() {
   };
 
   const assignAdmin = async (user) => {
-    if (!selectedShop) return;
+    if (!selectedShop || selectedShopClosing) return;
     if (user.shopId && user.shopId !== selectedShop.id) {
       const currentShopName = shops.find((item) => item.id === user.shopId)?.name || "another shop";
       if (!window.confirm(`Move ${getUserLabel(user)} from ${currentShopName} to ${selectedShop.name}?`)) return;
@@ -255,7 +257,7 @@ function Shops() {
   };
 
   const removeAdmin = async (user) => {
-    if (!selectedShop) return;
+    if (!selectedShop || selectedShopClosing) return;
     if (!window.confirm(`Remove ${getUserLabel(user)} from ${selectedShop.name}? They will become a customer.`)) return;
 
     setAssigningUid(user.uid);
@@ -320,7 +322,7 @@ function Shops() {
                     <span className="shops-list-name">{item.name}</span>
                     <span className="shops-list-meta">
                       {item.isMain ? "Main · " : ""}
-                      {item.active ? "Active" : "Inactive"}
+                      {item.status === "closing" ? "Closing" : item.active ? "Active" : "Inactive"}
                     </span>
                   </button>
                 ))}
@@ -338,6 +340,11 @@ function Shops() {
                   </button>
                 )}
               </div>
+              {selectedShopClosing && (
+                <p className="shops-message shops-error" role="status">
+                  This shop is locked while its deletion is in progress. Resume it below.
+                </p>
+              )}
 
               <label className="shops-field">
                 <span>Shop name</span>
@@ -389,7 +396,7 @@ function Shops() {
                 </label>
               </fieldset>
 
-              <button type="submit" className="shops-primary-button" disabled={saving}>
+              <button type="submit" className="shops-primary-button" disabled={saving || selectedShopClosing}>
                 {saving ? "Saving…" : editingShopId ? "Save changes" : "Create shop"}
               </button>
             </form>
@@ -419,7 +426,7 @@ function Shops() {
                         <button
                           type="button"
                           className="shops-danger-button"
-                          disabled={assigningUid === user.uid}
+                          disabled={selectedShopClosing || assigningUid === user.uid}
                           onClick={() => removeAdmin(user)}
                         >
                           {assigningUid === user.uid ? "Saving…" : "Remove"}
@@ -453,7 +460,7 @@ function Shops() {
                         <button
                           type="button"
                           className="shops-text-button"
-                          disabled={assignedHere || assigningUid === user.uid}
+                          disabled={selectedShopClosing || assignedHere || assigningUid === user.uid}
                           onClick={() => assignAdmin(user)}
                         >
                           {assignedHere ? "Assigned" : assigningUid === user.uid ? "Saving…" : "Assign"}
@@ -464,6 +471,13 @@ function Shops() {
                   {visibleUsers.length === 0 && <li className="shops-empty">No matching users.</li>}
                   {visibleUsers.length > 30 && <li className="shops-result-note">Showing the first 30 matches. Refine your search.</li>}
                 </ul>
+                <ShopDeletionManager
+                  shop={selectedShop}
+                  shops={shops}
+                  assignedAdmins={assignedAdmins}
+                  actor={actor}
+                  onShopDeleted={loadData}
+                />
               </section>
             )}
           </div>

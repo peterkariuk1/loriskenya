@@ -44,6 +44,14 @@ service cloud.firestore {
       return /databases/$(database)/documents/stock_transfers/$(transferId);
     }
 
+    function closurePath(shopId) {
+      return /databases/$(database)/documents/shop_closures/$(shopId);
+    }
+
+    function closureItemPath(shopId, productId) {
+      return /databases/$(database)/documents/shop_closures/$(shopId)/items/$(productId);
+    }
+
     function orderPath(orderId) {
       return /databases/$(database)/documents/orders/$(orderId);
     }
@@ -110,9 +118,15 @@ service cloud.firestore {
         && permissions.products.editProduct is bool;
     }
 
-    function validShopData(data) {
+    function closurePlanMatchesAfter(shopId) {
+      return existsAfter(closurePath(shopId))
+        && getAfter(closurePath(shopId)).data.sourceShopId == shopId
+        && getAfter(closurePath(shopId)).data.phase == "preparing";
+    }
+
+    function validShopData(shopId, data) {
       return data.keys().hasOnly([
-          "name", "active", "isMain", "permissions", "createdAt", "updatedAt"
+          "name", "active", "isMain", "permissions", "createdAt", "updatedAt", "status"
         ])
         && data.keys().hasAll([
           "name", "active", "isMain", "permissions", "createdAt", "updatedAt"
@@ -124,7 +138,185 @@ service cloud.firestore {
         && data.isMain is bool
         && validPermissions(data.permissions)
         && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && data.updatedAt is timestamp
+        && data.get("status", "active") in ["active", "closing"]
+        && (
+          data.get("status", "active") != "closing"
+          || (!data.active && !data.isMain && closurePlanMatchesAfter(shopId))
+        );
+    }
+
+    function validShopClosureCreate(shopId, closure) {
+      return closure.keys().hasOnly([
+          "sourceShopId", "sourceShopName", "option", "destinationShopId",
+          "destinationShopName", "phase", "totalProducts", "totalUnits",
+          "completedProducts", "createdBy", "createdByName", "createdAt", "updatedAt"
+        ])
+        && closure.keys().hasAll([
+          "sourceShopId", "sourceShopName", "option", "destinationShopId",
+          "destinationShopName", "phase", "totalProducts", "totalUnits",
+          "completedProducts", "createdBy", "createdByName", "createdAt", "updatedAt"
+        ])
+        && isSuperAdmin()
+        && closure.sourceShopId == shopId
+        && closure.sourceShopName is string
+        && closure.option in ["remove", "transfer"]
+        && closure.phase == "preparing"
+        && closure.totalProducts is int
+        && closure.totalProducts >= 0
+        && closure.totalUnits is int
+        && closure.totalUnits >= 0
+        && closure.completedProducts == 0
+        && closure.createdBy == request.auth.uid
+        && closure.createdByName is string
+        && closure.createdAt is timestamp
+        && closure.updatedAt is timestamp
+        && existsAfter(shopPath(shopId))
+        && getAfter(shopPath(shopId)).data.active == false
+        && getAfter(shopPath(shopId)).data.status == "closing"
+        && getAfter(shopPath(shopId)).data.isMain == false
+        && existsAfter(shopDirectoryPath(shopId))
+        && getAfter(shopDirectoryPath(shopId)).data.active == false
+        && (
+          (closure.option == "remove"
+            && closure.destinationShopId == null
+            && closure.destinationShopName == null)
+          || (
+            closure.option == "transfer"
+            && closure.destinationShopId is string
+            && closure.destinationShopId != shopId
+            && closure.destinationShopName is string
+            && isActiveShop(closure.destinationShopId)
+          )
+        );
+    }
+
+    function validShopClosureUpdate(shopId) {
+      let data = request.resource.data;
+      return isSuperAdmin()
+        && data.keys().hasOnly([
+          "sourceShopId", "sourceShopName", "option", "destinationShopId",
+          "destinationShopName", "phase", "totalProducts", "totalUnits",
+          "completedProducts", "createdBy", "createdByName", "createdAt",
+          "updatedAt", "completedAt", "verification", "lastError"
+        ])
+        && data.diff(resource.data).affectedKeys().hasOnly([
+          "phase", "totalProducts", "totalUnits", "completedProducts",
+          "updatedAt", "completedAt", "verification", "lastError"
+        ])
+        && data.sourceShopId == shopId
+        && data.sourceShopId == resource.data.sourceShopId
+        && data.sourceShopName == resource.data.sourceShopName
+        && data.option == resource.data.option
+        && data.destinationShopId == resource.data.destinationShopId
+        && data.destinationShopName == resource.data.destinationShopName
+        && data.createdBy == resource.data.createdBy
+        && data.createdAt == resource.data.createdAt
+        && data.totalProducts is int
+        && data.totalProducts >= 0
+        && data.totalUnits is int
+        && data.totalUnits >= 0
+        && data.completedProducts is int
+        && data.completedProducts >= 0
+        && data.completedProducts <= data.totalProducts
+        && (
+          resource.data.phase == "preparing"
+          || (
+            data.totalProducts == resource.data.totalProducts
+            && data.totalUnits == resource.data.totalUnits
+          )
+        )
+        && (
+          data.completedProducts == resource.data.completedProducts
+          || data.completedProducts == resource.data.completedProducts + 1
+        )
+        && (
+          resource.data.phase == "processing"
+          || data.completedProducts == resource.data.completedProducts
+        )
+        && data.updatedAt is timestamp
+        && data.phase in ["preparing", "processing", "finalizing", "complete"]
+        && (data.phase != "finalizing" || data.completedProducts == data.totalProducts)
+        && (data.phase != "complete" || data.completedProducts == data.totalProducts)
+        && (
+          data.phase == resource.data.phase
+          || (resource.data.phase == "preparing" && data.phase == "processing")
+          || (resource.data.phase == "processing" && data.phase == "finalizing")
+          || (resource.data.phase == "finalizing" && data.phase == "complete")
+        )
+        && (!("lastError" in data) || (data.lastError is string && data.lastError.size() <= 1000))
+        && (!("completedAt" in data) || data.completedAt is timestamp)
+        && (!("verification" in data) || data.verification is map);
+    }
+
+    function validClosureItemCreate(shopId, productId, item) {
+      return isSuperAdmin()
+        && item.keys().hasOnly([
+          "productId", "productName", "productImage", "quantity", "status",
+          "sourceMovementId", "destinationMovementId", "transferId", "createdBy", "createdAt"
+        ])
+        && item.keys().hasAll([
+          "productId", "productName", "productImage", "quantity", "status",
+          "sourceMovementId", "destinationMovementId", "transferId", "createdBy", "createdAt"
+        ])
+        && item.productId == productId
+        && item.productName is string
+        && item.productImage is string
+        && item.quantity is int
+        && item.quantity > 0
+        && item.status == "pending"
+        && item.sourceMovementId is string
+        && item.destinationMovementId is string
+        && item.transferId is string
+        && item.createdBy == request.auth.uid
+        && item.createdAt is timestamp
+        && exists(closurePath(shopId))
+        && get(closurePath(shopId)).data.phase == "preparing"
+        && exists(stockPath(shopId, productId))
+        && get(stockPath(shopId, productId)).data.quantity == item.quantity
+        && exists(productPath(productId));
+    }
+
+    function validClosureItemUpdate(shopId, productId) {
+      let data = request.resource.data;
+      return isSuperAdmin()
+        && resource.data.status == "pending"
+        && data.status == "processed"
+        && data.diff(resource.data).affectedKeys().hasOnly([
+          "status", "sourceBefore", "sourceAfter", "destinationBefore",
+          "destinationAfter", "productTotalBefore", "productTotalAfter", "processedAt"
+        ])
+        && data.productId == productId
+        && data.productName == resource.data.productName
+        && data.quantity == resource.data.quantity
+        && data.sourceMovementId == resource.data.sourceMovementId
+        && data.destinationMovementId == resource.data.destinationMovementId
+        && data.transferId == resource.data.transferId
+        && data.sourceBefore is int
+        && data.sourceBefore == data.quantity
+        && data.sourceAfter == 0
+        && data.productTotalBefore is int
+        && data.productTotalAfter is int
+        && data.productTotalBefore >= data.productTotalAfter
+        && data.processedAt is timestamp
+        && exists(closurePath(shopId))
+        && get(closurePath(shopId)).data.phase == "processing"
+        && (
+          (
+            get(closurePath(shopId)).data.option == "remove"
+            && data.productTotalAfter == data.productTotalBefore - data.quantity
+            && !("destinationBefore" in data)
+            && !("destinationAfter" in data)
+          )
+          || (
+            get(closurePath(shopId)).data.option == "transfer"
+            && data.destinationBefore is int
+            && data.destinationBefore >= 0
+            && data.destinationAfter is int
+            && data.destinationAfter == data.destinationBefore + data.quantity
+            && data.productTotalAfter == data.productTotalBefore
+          )
+        );
     }
 
     function directoryMatchesAfter(shopId, name, active) {
@@ -216,6 +408,32 @@ service cloud.firestore {
         );
     }
 
+    function validClosureStockAfter(shopId, productId, previousQty, data) {
+        return isSuperAdmin()
+          && data.quantity == 0
+          && existsAfter(closurePath(shopId))
+          && getAfter(closurePath(shopId)).data.phase == "processing"
+          && getAfter(closurePath(shopId)).data.sourceShopId == shopId
+          && existsAfter(closureItemPath(shopId, productId))
+          && getAfter(closureItemPath(shopId, productId)).data.status == "processed"
+          && getAfter(closureItemPath(shopId, productId)).data.quantity == previousQty
+          && getAfter(closureItemPath(shopId, productId)).data.sourceAfter == 0
+          && (
+            (
+              getAfter(closurePath(shopId)).data.option == "remove"
+              && data.lastOperationType == "shop_closure"
+              && data.lastOperationId
+                == getAfter(closureItemPath(shopId, productId)).data.sourceMovementId
+            )
+            || (
+              getAfter(closurePath(shopId)).data.option == "transfer"
+              && data.lastOperationType == "transfer_out"
+              && data.lastOperationId
+                == getAfter(closureItemPath(shopId, productId)).data.transferId
+            )
+          );
+    }
+
     function validStockRecord(stockId, shopId, productId, previousQty) {
       let data = request.resource.data;
       return data.keys().hasOnly([
@@ -257,6 +475,9 @@ service cloud.firestore {
             && get(shopPath(shopId)).data.isMain == true
             && previousQty == 0
             && initialStockMovementAfterMatches(data.lastOperationId, shopId, productId, data.quantity))
+          ||
+          (data.lastOperationType in ["shop_closure", "transfer_out"]
+            && validClosureStockAfter(shopId, productId, previousQty, data))
         );
     }
 
@@ -292,6 +513,22 @@ service cloud.firestore {
         && (isSuperAdmin() || getAfter(movementPathValue).data.shopId == currentShopId());
     }
 
+    function validProductClosureUpdate(productId) {
+      let shopId = request.resource.data.stockOperationId;
+      let itemPathValue = closureItemPath(shopId, productId);
+      return request.resource.data.stockOperationType == "shop_closure"
+        && isSuperAdmin()
+        && existsAfter(closurePath(shopId))
+        && getAfter(closurePath(shopId)).data.phase == "processing"
+        && getAfter(closurePath(shopId)).data.option == "remove"
+        && existsAfter(itemPathValue)
+        && getAfter(itemPathValue).data.status == "processed"
+        && getAfter(itemPathValue).data.productTotalBefore == resource.data.stockQuantity
+        && getAfter(itemPathValue).data.productTotalAfter == request.resource.data.stockQuantity
+        && getAfter(itemPathValue).data.productTotalAfter
+          == getAfter(itemPathValue).data.productTotalBefore - getAfter(itemPathValue).data.quantity;
+    }
+
     function validNewProductData(data) {
       return data.stockQuantity is number
         && data.stockQuantity == 0
@@ -311,6 +548,7 @@ service cloud.firestore {
         && (
           validProductSaleUpdate(productId)
           || validProductAdjustmentUpdate(productId)
+          || validProductClosureUpdate(productId)
         );
     }
 
@@ -339,7 +577,8 @@ service cloud.firestore {
         && movement.productTotalAfter is number
         && movement.productTotalAfter >= 0
         && movement.type in [
-          "Restock/Add", "Remove/Correction", "sale", "transfer_out", "transfer_in", "initial_stock"
+          "Restock/Add", "Remove/Correction", "sale", "transfer_out", "transfer_in",
+          "initial_stock", "shop_deleted_removed"
         ]
         && (!("shopName" in movement) || movement.shopName is string)
         && movement.note is string
@@ -348,6 +587,45 @@ service cloud.firestore {
         && movement.createdAt is timestamp
         && movement.operationId is string
         && movement.operationId.size() > 0;
+    }
+
+    function validClosureRemovalMovement(movementId, movement) {
+      let shopId = movement.shopId;
+      let itemPathValue = closureItemPath(shopId, movement.productId);
+      return isSuperAdmin()
+        && movement.type == "shop_deleted_removed"
+        && movement.operationId == movementId
+        && exists(shopPath(shopId))
+        && get(shopPath(shopId)).data.active == false
+        && get(shopPath(shopId)).data.status == "closing"
+        && exists(closurePath(shopId))
+        && get(closurePath(shopId)).data.phase == "processing"
+        && get(closurePath(shopId)).data.option == "remove"
+        && existsAfter(itemPathValue)
+        && getAfter(itemPathValue).data.status == "processed"
+        && getAfter(itemPathValue).data.sourceMovementId == movementId
+        && movement.productId == getAfter(itemPathValue).data.productId
+        && movement.change == 0 - getAfter(itemPathValue).data.quantity
+        && movement.previousQty == getAfter(itemPathValue).data.quantity
+        && movement.newQty == 0
+        && movement.productTotalBefore == getAfter(itemPathValue).data.productTotalBefore
+        && movement.productTotalAfter == getAfter(itemPathValue).data.productTotalAfter;
+    }
+
+    function validClosingShopTransferOut(movement) {
+      let shopId = movement.shopId;
+      let itemPathValue = closureItemPath(shopId, movement.productId);
+      return isSuperAdmin()
+        && movement.type == "transfer_out"
+        && exists(shopPath(shopId))
+        && get(shopPath(shopId)).data.active == false
+        && get(shopPath(shopId)).data.status == "closing"
+        && exists(closurePath(shopId))
+        && get(closurePath(shopId)).data.phase == "processing"
+        && get(closurePath(shopId)).data.option == "transfer"
+        && existsAfter(itemPathValue)
+        && getAfter(itemPathValue).data.status == "processed"
+        && getAfter(itemPathValue).data.transferId == movement.operationId;
     }
 
     function movementMatchesTransfer(movement, transferId, movementType, shopId, previousQty, nextQty) {
@@ -364,8 +642,15 @@ service cloud.firestore {
 
     function validMovementCreate(movementId, movement) {
       return validStockMovementData(movement)
-        && isActiveShop(movement.shopId)
         && (
+          isActiveShop(movement.shopId)
+          || validClosureRemovalMovement(movementId, movement)
+          || validClosingShopTransferOut(movement)
+        )
+        && (
+          (movement.type == "shop_deleted_removed"
+            && validClosureRemovalMovement(movementId, movement))
+          ||
           (movement.type in ["Restock/Add", "Remove/Correction"]
             && movement.operationId == movementId
             && canEditStockFor(movement.shopId)
@@ -424,7 +709,8 @@ service cloud.firestore {
       return transfer.keys().hasOnly([
           "productId", "productName", "fromShopId", "fromShopName", "toShopId",
           "toShopName", "quantity", "note", "createdBy", "createdByName", "createdAt",
-          "fromBefore", "fromAfter", "toBefore", "toAfter", "fromMovementId", "toMovementId"
+          "fromBefore", "fromAfter", "toBefore", "toAfter", "fromMovementId", "toMovementId",
+          "closureId"
         ])
         && transfer.keys().hasAll([
           "productId", "productName", "fromShopId", "fromShopName", "toShopId",
@@ -438,8 +724,26 @@ service cloud.firestore {
         && transfer.toShopId is string
         && transfer.toShopName is string
         && transfer.fromShopId != transfer.toShopId
-        && isActiveShop(transfer.fromShopId)
         && isActiveShop(transfer.toShopId)
+        && (
+          (!("closureId" in transfer) && isActiveShop(transfer.fromShopId))
+          || (
+            "closureId" in transfer
+            && isSuperAdmin()
+            && transfer.closureId == transfer.fromShopId
+            && exists(closurePath(transfer.closureId))
+            && get(closurePath(transfer.closureId)).data.phase == "processing"
+            && get(closurePath(transfer.closureId)).data.option == "transfer"
+            && get(closurePath(transfer.closureId)).data.destinationShopId == transfer.toShopId
+            && exists(shopPath(transfer.fromShopId))
+            && get(shopPath(transfer.fromShopId)).data.active == false
+            && get(shopPath(transfer.fromShopId)).data.status == "closing"
+            && existsAfter(closureItemPath(transfer.closureId, transfer.productId))
+            && getAfter(closureItemPath(transfer.closureId, transfer.productId)).data.status == "processed"
+            && getAfter(closureItemPath(transfer.closureId, transfer.productId)).data.transferId == transferId
+            && getAfter(closureItemPath(transfer.closureId, transfer.productId)).data.quantity == transfer.quantity
+          )
+        )
         && exists(productPath(transfer.productId))
         && get(productPath(transfer.productId)).data.name == transfer.productName
         && get(shopPath(transfer.fromShopId)).data.name == transfer.fromShopName
@@ -594,9 +898,14 @@ service cloud.firestore {
         || (isShopAdmin() && currentShopId() == shopId);
       allow list: if isSuperAdmin();
       allow create, update: if isSuperAdmin()
-        && validShopData(request.resource.data)
+        && validShopData(shopId, request.resource.data)
         && directoryMatchesAfter(shopId, request.resource.data.name, request.resource.data.active);
-      allow delete: if false;
+      allow delete: if isSuperAdmin()
+        && resource.data.isMain == false
+        && resource.data.active == false
+        && resource.data.status == "closing"
+        && exists(closurePath(shopId))
+        && get(closurePath(shopId)).data.phase == "finalizing";
     }
 
     match /shop_directory/{shopId} {
@@ -610,7 +919,26 @@ service cloud.firestore {
         && existsAfter(shopPath(shopId))
         && getAfter(shopPath(shopId)).data.name == request.resource.data.name
         && getAfter(shopPath(shopId)).data.active == request.resource.data.active;
+      allow delete: if isSuperAdmin()
+        && exists(closurePath(shopId))
+        && get(closurePath(shopId)).data.phase == "finalizing"
+        && exists(shopPath(shopId))
+        && get(shopPath(shopId)).data.status == "closing"
+        && get(shopPath(shopId)).data.active == false;
+    }
+
+    match /shop_closures/{shopId} {
+      allow get, list: if isSuperAdmin();
+      allow create: if validShopClosureCreate(shopId, request.resource.data);
+      allow update: if validShopClosureUpdate(shopId);
       allow delete: if false;
+
+      match /items/{productId} {
+        allow get, list: if isSuperAdmin();
+        allow create: if validClosureItemCreate(shopId, productId, request.resource.data);
+        allow update: if validClosureItemUpdate(shopId, productId);
+        allow delete: if false;
+      }
     }
 
     match /products/{productId} {
@@ -789,6 +1117,10 @@ service cloud.firestore {
             && initialStockMovementAfterMatches(
               data.lastOperationId, data.shopId, data.productId, data.quantity
             )
+          )
+          || (
+            data.lastOperationType in ["shop_closure", "transfer_out"]
+            && validClosureStockAfter(shopId, productId, previousQty, data)
           );
       }
 
@@ -804,11 +1136,22 @@ service cloud.firestore {
         && request.resource.data.shopId == resource.data.shopId
         && request.resource.data.productId == resource.data.productId
         && validStockRecord(stockId, resource.data.shopId, resource.data.productId, resource.data.quantity)
-        && isActiveShop(resource.data.shopId)
+        && (
+          isActiveShop(resource.data.shopId)
+          || validClosureStockAfter(
+            resource.data.shopId, resource.data.productId, resource.data.quantity, request.resource.data
+          )
+        )
         && validStockOperation(
           resource.data.shopId, resource.data.productId, resource.data.quantity
         );
-      allow delete: if false;
+      allow delete: if isSuperAdmin()
+        && resource.data.shopId is string
+        && exists(closurePath(resource.data.shopId))
+        && get(closurePath(resource.data.shopId)).data.phase == "finalizing"
+        && exists(shopPath(resource.data.shopId))
+        && get(shopPath(resource.data.shopId)).data.active == false
+        && get(shopPath(resource.data.shopId)).data.status == "closing";
     }
 
     match /stock_movements/{movementId} {
@@ -911,7 +1254,7 @@ The table accounts for every Firestore SDK call site found under `src/` and `scr
 | `src/components/StockTransferPanel.jsx:59-67` | `shop_directory`, `shops` | Active directory query `where(active==true), orderBy(name)` and shops ordered by name | Super-admin only; shop admins do not mount/query the transfer panel | Allowed only for super-admin; directory composite index may be needed |
 | `src/components/StockTransferPanel.jsx:109-113` | `shop_stock/{shopId}__{productId}` | Exact gets for source and destination product stock | Super-admin | Allowed for super-admin; shop admins can only exact-get own-shop stock through other stock UI |
 | `src/components/StockTransferPanel.jsx:179-260` | `shop_stock`, `stock_transfers`, `stock_movements` | Transaction gets source/destination stock; writes two stock rows, one transfer, two movements | Super-admin only | Allowed when shop IDs, integer quantities, names, movement IDs, and before/after values match |
-| `src/components/StockTransfers.jsx:48` | `shops` | `getDocs(query(orderBy("name")))` | Super-admin | Allowed |
+| `src/components/StockTransfers.jsx:48` | `shops` | `getDocs(query(orderBy("name")))`; retain all current shop IDs to distinguish deleted shops from inactive shops in historical transfer rows | Super-admin | Allowed |
 | `src/components/StockTransfers.jsx:79-103` | `stock_transfers` | Optional shop-filter equality; optional `createdAt` lower/upper bounds; `orderBy(createdAt desc)`, cursor and page limit | Super-admin only | Allowed; composite indexes may be needed |
 | `src/components/Shops.jsx:65-66,90-91` | `shops`, `users` | Shops `orderBy(name)` and unfiltered users list | Super-admin | Allowed only for super-admin |
 | `src/components/Shops.jsx:182-213` | `shops`, `shop_directory` | Shop create/update and directory upsert in one batch; may clear previous main flags | Super-admin | Allowed if paired and within the rule access budget |
@@ -929,8 +1272,12 @@ The table accounts for every Firestore SDK call site found under `src/` and `scr
 | `src/pages/Product.jsx:123-124`; `src/components/WhatsAppOrderButton.jsx:36` | `products/{id}` | Exact public product gets | Public visitor/customer | Allowed |
 | `src/components/Dashboard.jsx:34-54,68-111,118-230` | `orders`, `users`, `pos_customers`, `stock_movements`, `shop_stock`, `products` | Super-admin queries all orders, customer profiles with `role=="customer"`, and all POS contacts; shop admins query POS orders by `shopId` + `orderMethod=="pos"` and, with `orders` permission, web orders by `handledByShopId`; today/recent POS, customer, stock, and movement queries are shop-scoped; products are public | Super-admin or dashboard-permission shop admin | Allowed; empty query results render zero/empty states. Shop admins never list global `users` |
 | `src/components/Customers.jsx:112-191,300-402` | `pos_customers`, `orders`, `pos_customers/{id}` | Super-admin lists contacts/orders; shop admin lists contacts by `shopId` and POS orders by `shopId` + `orderMethod=="pos"`; create uses deterministic shop/phone ID; update changes name only; no users collection access | Super-admin or assigned-shop customer-page admin | Allowed; a zero-result query is an empty state. A phone change is not attempted because phone is part of the immutable document ID |
-| `src/components/AdminOrders.jsx:38-103` | `orders` | Super-admin orders ordered by createdAt; shop admin query `where("handledByShopId","==",ownShopId)` ordered by createdAt | Super-admin or orders-permission shop admin | Allowed by the updated read rule; a new shop with no assigned orders receives an empty result |
-| `src/components/AllSales.jsx:37-54` | `orders` | Super-admin query `orderMethod=="pos"`; shop admin adds `shopId==ownShopId`; ordered by createdAt descending | Super-admin or assigned-shop POS actor | Allowed; a new shop with no POS sales receives an empty result |
+| `src/components/AdminOrders.jsx:38-103` | `orders`, `shops` | Super-admin orders ordered by createdAt plus current shop IDs for deleted-shop labels; shop admin query `where("handledByShopId","==",ownShopId)` ordered by createdAt | Super-admin or orders-permission shop admin | Allowed by the updated read rule; a new shop with no assigned orders receives an empty result |
+| `src/components/AllSales.jsx:37-54` | `orders`, `shops` | Super-admin query `orderMethod=="pos"` plus current shop IDs for deleted-shop labels; shop admin adds `shopId==ownShopId`; ordered by createdAt descending | Super-admin or assigned-shop POS actor | Allowed; a new shop with no POS sales receives an empty result |
+| `src/components/Customers.jsx:112-191` | `pos_customers`, `orders`, `shops` | Super-admin lists contacts/orders and current shop IDs; shop admin lists contacts by `shopId` and POS orders by `shopId` + `orderMethod=="pos"` | Super-admin or assigned-shop customer-page admin | Allowed; historical shop names are labeled deleted only when their IDs are absent from the current `shops` collection |
+| `src/components/Dashboard.jsx:68-159` | `orders`, `stock_movements`, `shops` | Super-admin recent activity reads current shop IDs and all recent movements/orders; shop admin reads POS orders and movements scoped to own shop | Super-admin or dashboard-permission shop admin | Allowed; lookup failures surface in the recent-activity error state |
+| `src/components/UpdateProducts.jsx:304-325,365-393` | `products`, `shop_stock`, `shops`, `stock_movements` | Existing super-admin shops read supplies IDs for historical movement labels; history remains filtered by product and, for shop admins, own shop | Super-admin or shop admin with stock access | Allowed; shop admins do not receive cross-shop history |
+| `src/data/shopClosure.js:43-566` | `shops`, `shop_directory`, `shop_closures`, `shop_stock`, `products`, `stock_movements`, `stock_transfers`, `users` | Super-admin plans, seeds work items, processes one item per transaction, cleans up source stock and assigned admins, and verifies completion; no historical orders, movements, transfers, or POS contacts are deleted | Super-admin | Allowed only with the linked closure phases and operation-specific after-state; see the deletion Playground cases below |
 | `src/components/Footer.jsx:57-63` | `newsletter_emails/{emailNormalized}` | `setDoc` validated email fields; ID is normalized email | Guest/customer | Allowed create/update; reads/deletes are super-admin-only |
 | `src/components/ListProducts.jsx:22-23` | `products` | `getDocs(query(orderBy("name")))` | Public/products page | Allowed |
 | `scripts/prerender.js:57-58` | `products`, `offers` | Products ordered by createdAt desc/limit 1000; offers `endAt > Timestamp.now()` | Build prerender process | Allowed public reads; do not run the prerender as a substitute for Firebase rules testing |
@@ -950,8 +1297,55 @@ Rules access-call limits are 10 document access calls per individual operation a
 | Stock transfer transaction (super-admin only) | 2 stock reads; 2 stock writes + 1 transfer + 2 movement writes | About 9 unique rule paths (two shops, actor, product, two stock rows, two movements, transfer) | Under the 20-call transaction limit; confirm in emulator before publication |
 | POS sale transaction | 2 reads per distinct cart product (product + selected-shop stock); 3 writes per distinct product (product + shop stock + movement) plus 1 order write | 3 distinct rules paths shared across the transaction: actor profile, shop, and POS order; at most 3 per individual write | Under the 20-call rules access limit; transaction still must remain within Firestore's 500-write SDK limit. Product document reads are not additional rules `get()` calls |
 | Offer banner transaction | One query for `showInBanner==true`, then reads matching docs and optional target; writes cleared offers + selected offer | Authorization reads are shared user/shop paths; client transaction reads/writes scale with existing banner docs | Expected one active banner; there is no query/transaction cap in current client code |
+| Shop deletion lock transaction | 3 client reads (`shops/{source}`, `shop_directory/{source}`, `shop_closures/{source}`); updates the shop and directory and creates the closure root | At most 5 distinct rule paths: actor profile, source shop, source directory, closure root, and optional destination shop; each write uses at most 5 | Under the 20-call transaction limit; main-shop deletion and existing closure roots are denied |
+| Shop deletion work-item seeding | One existing-items query, then batches of at most 5 `shop_closures/{source}/items/{productId}` creates | At most 12 distinct rule paths per batch: actor profile + closure root + 5 source stock rows + 5 product docs; at most 4 per write | Under the 20-call batch limit; batches are deliberately capped at 5 |
+| Shop deletion per-product processing (remove) | 4 client transaction reads (closure, item, source stock, product); 5 writes (product, source stock, movement, item, closure counter) | At most 7 distinct rule paths: actor, source shop, closure, item, source stock, product, movement | Under the 20-call transaction limit; one product commits atomically |
+| Shop deletion per-product processing (transfer) | 5 client transaction reads (closure, item, source stock, product, destination stock); 7 writes (two stock rows, transfer, two movements, item, closure counter) | At most 10 distinct rule paths: actor, both shops, closure, item, product, two stock rows, and two movements; the transfer-create rule is the maximum individual operation at 10 | At the per-operation limit and under the 20-call transaction limit; one product commits atomically |
+| Shop deletion cleanup | Deletes source stock rows in batches of at most 100; separately demotes assigned users in batches of at most 100; deletes shop and directory together | Stock-delete batch: 3 shared paths (actor, closure, source shop). User batch: 1 shared actor path. Shop/directory delete batch: at most 3 (actor, closure, source shop) | Within the 20-call batch limit; individual operations remain below 10. A batch contains at most 100 writes |
+| Shop deletion verification | 5–7 read queries plus exact checks for the shop and directory; then one closure-root update | Queries are super-admin authorized; completion update checks the actor and closure resource | Reads are outside a transaction; verification does not add a batch. A mismatch leaves the closure in `finalizing` for explicit investigation |
 
-No Firebase Functions/transactions are introduced by this rules update. The initializer's small batch size is derived from the stock/movement/product after-state checks, not the 500-write SDK maximum.
+No Cloud Functions or server-side transactions are introduced. The client-side shop-closure transactions are counted in the table above. The initializer's small batch size is derived from stock/movement/product after-state checks, not the 500-write SDK maximum.
+
+## Shop deletion audit and resume procedure
+
+The client uses `shop_closures/{sourceShopId}` as its durable plan and one child work item per positive-stock product. A shop is locked in the same transaction that creates its `preparing` plan. Work is seeded in batches of five, then each product's stock changes, movement records, transfer (when selected), work-item status, and completed counter commit atomically. Cleanup removes stock and demotes assigned shop admins in resumable batches of 100. The shop and directory are deleted together only in `finalizing`; historical orders, stock movements, stock transfers, and POS customers are not deleted or rewritten.
+
+Option `remove` reduces the public `products.stockQuantity` by the removed shop quantity. Option `transfer` moves the quantity to the active destination and leaves the public product total unchanged. The main shop cannot be deleted. A transfer destination must remain active and retain its original name until the plan completes; if it was deactivated or renamed, restore it before resuming.
+
+### Shop-deletion Rules Playground cases
+
+Use `/users/super1` with `role:"super_admin"` and sample documents in a non-production project. Playground single-document tests only evaluate the path/body; the linked multi-document cases must also be exercised as one atomic transaction/batch in a non-production app environment before publication.
+
+| Actor | Operation, path and representative body | Expected |
+|---|---|---|
+| Super-admin `/users/super1` | One transaction updates `/shops/west` to `{name:"West",active:false,isMain:false,status:"closing",permissions:<existing valid map>,createdAt:<timestamp>,updatedAt:<timestamp>}`, updates `/shop_directory/west` to `{shopId:"west",name:"West",active:false}`, and creates `/shop_closures/west` as `{sourceShopId:"west",sourceShopName:"West",option:"remove",destinationShopId:null,destinationShopName:null,phase:"preparing",totalProducts:1,totalUnits:5,completedProducts:0,createdBy:"super1",createdByName:"Admin",createdAt:<timestamp>,updatedAt:<timestamp>}` | Allow as the linked transaction |
+| Super-admin `/users/super1` | Same transaction, but source shop is main/active after-state, directory is not deactivated, closure `sourceShopId` differs from its document ID, or option is not `remove`/`transfer` | Deny |
+| Super-admin `/users/super1` | Create `/shop_closures/west/items/p1` with `{productId:"p1",productName:"Rose",productImage:"",quantity:5,status:"pending",sourceMovementId:"m1",destinationMovementId:"m2",transferId:"t1",createdBy:"super1",createdAt:<timestamp>}` while `/shop_closures/west.phase=="preparing"`, `/shop_stock/west__p1.quantity==5`, and `/products/p1` exists | Allow |
+| Super-admin `/users/super1` | Same work-item path but source quantity differs, product is absent, item ID differs from `productId`, or actor is not super-admin | Deny |
+| Super-admin `/users/super1` | Option `remove`: one transaction updates product total `12 -> 7` and stock `/shop_stock/west__p1` `5 -> 0`, creates `/stock_movements/m1` with `{shopId:"west",productId:"p1",change:-5,previousQty:5,newQty:0,productTotalBefore:12,productTotalAfter:7,type:"shop_deleted_removed",operationId:"m1"}` and matching metadata, updates the work item to `status:"processed"` with those before/after values, and increments the closure counter | Allow only as one linked transaction |
+| Super-admin `/users/super1` | Option `transfer`: one transaction updates source stock `5 -> 0`, destination `/shop_stock/cbd__p1` `2 -> 7`, creates `/stock_transfers/t1` with `{productId:"p1",productName:"Rose",fromShopId:"west",fromShopName:"West",toShopId:"cbd",toShopName:"CBD",quantity:5,fromBefore:5,fromAfter:0,toBefore:2,toAfter:7,fromMovementId:"m1",toMovementId:"m2",closureId:"west",createdBy:"super1",createdByName:"Admin",createdAt:<timestamp>,note:"Shop West deleted"}`, writes matching `transfer_out`/`transfer_in` movements, marks the work item processed, and increments the closure counter | Allow only as one linked transaction when destination `cbd` is active |
+| Shop admin `/users/shop1` or customer | Create/update closure root, work item, closed-shop stock row, closure movement/transfer; read any closure/work item | Deny |
+| Super-admin `/users/super1` | Delete `/shop_stock/west__p1` while closure is `finalizing` and `/shops/west` is inactive with `status:"closing"`; delete `/shops/west` and `/shop_directory/west` together while the same closure remains `finalizing` | Allow |
+| Super-admin `/users/super1` | Delete shop stock while closure is processing, delete a main/active shop, delete only one shop/directory side, or delete closure/work-item history | Deny |
+| Super-admin `/users/super1` | Update `/users/shop1` from `{role:"admin",shopId:"west"}` to `{role:"customer"}` and delete `shopId` during cleanup | Allow; unrelated user fields must remain unchanged |
+| Super-admin `/users/super1` | Change closure phase directly from `preparing` to `complete`, skip `processing`/`finalizing`, or mark complete while `completedProducts < totalProducts` | Deny |
+
+### Composite indexes - shop deletion
+
+No new composite indexes are required by the deletion workflow. Its shop-stock queries filter by `shopId` (including a two-ID `in` query), its assigned-user and closure-transfer queries use one equality field, and its products/closure-item queries are unfiltered; these use single-field indexes. In Firebase Console, open **Firestore Database -> Indexes -> Composite** and confirm no unfinished composite index is needed for these queries. Retain the existing `stock_transfers` indexes listed above for filtered transfer history. If Firestore displays a `FAILED_PRECONDITION` index link in a non-production run, create exactly that collection/field/direction combination in the Console and wait for it to build before repeating the test.
+
+### Manual interruption and resume test
+
+Run only in a non-production project after the reviewed rules are manually published. Pause POS and all stock adjustments for the test shops.
+
+1. Create an active non-main source shop with at least 11 products of positive stock and an active destination with some existing stock. Record product totals and shop rows. Confirm the main shop is not selectable for deletion.
+2. Select **Transfer all stock**, verify the destination, exact source/destination before-and-after values, and type the source shop name. Review the confirmation before committing.
+3. Interrupt the browser after the plan is prepared and some work items are seeded; reload Admin -> Shops and use **Review and resume**. Confirm that work is not duplicated and the plan enters `processing`.
+4. Interrupt during processing after some products finish; resume again. Confirm completed products are skipped and the closure counter advances only for products committed in the resumed run.
+5. Interrupt during final cleanup; resume and verify the source shop/directory are removed, source stock rows are gone, destination quantities increased exactly once, public product totals are unchanged, assigned admins became customers without `shopId`, and the closure reaches `complete`.
+6. Repeat in staging with **permanently remove stock**. Verify the public totals decrease by the source quantities and movements record the removed quantities. Also test a zero-stock source shop; it should complete with zero product work items.
+7. Verify old orders, stock movements, transfers, and POS customers are unchanged and render `(deleted shop) <name>` wherever the current shop lookup confirms the referenced shop no longer exists.
+8. Test denial for the main shop, a mismatched typed name, a closed/inactive destination, fractional/negative quantities, and a stock change after the plan is prepared. Record the actual runtime error code/message from the test project; do not infer it from static rule review.
 
 ## Manual app smoke script
 
@@ -1043,6 +1437,8 @@ The initializer regression case must test the paired writes together: a Rules Pl
 
 This is the role-hardened single-shop rollback from the prior runbook. It is not the original unsafe rules that let a user self-assign `role`. Review against the Console's saved pre-deployment export before using it.
 
+This rollback removes multi-shop inventory and shop-deletion permissions. Do not publish it while any `shop_closures/{shopId}` document is in `preparing`, `processing`, or `finalizing`: the app would be unable to resume the operation, potentially leaving a shop inactive and partially cleaned. Complete or explicitly recover every open closure first, and use the Firebase Console's saved export as the source of truth for the rollback. This snippet is not a compatible replacement for the current multi-shop rules.
+
 ```firestore
 rules_version = '2';
 service cloud.firestore {
@@ -1119,9 +1515,10 @@ service cloud.firestore {
 ## Publication and test order
 
 1. Review and manually publish the entire canonical ruleset in Firebase Console.
-2. Run the positive and negative Rules Playground cases above, especially the two paired `initial_stock` writes and self-role-escalation denial.
+2. Run the positive and negative Rules Playground cases above, especially the two paired `initial_stock` writes, closure lock, item processing, cleanup, and self-role-escalation denial.
 3. In a non-production project, use the initializer preview and verify its selected shop is active and main; check batch size and estimated rule calls.
 4. Pause POS at all shops; run the initializer and inspect batch-level failures and final product-vs-stock totals.
-5. Do not enable stock sales/adjustments/customer operations until their legacy client payloads and queries are migrated to the scoped linked shapes documented above.
+5. Run the shop-deletion interruption/resume script above in staging; do not begin a production deletion until the transfer and removal cases both finish and verify cleanly.
+6. Do not enable stock sales/adjustments/customer operations until their legacy client payloads and queries are migrated to the scoped linked shapes documented above.
 
 No Rules Playground, emulator, Console, or data operation was run during this code change.

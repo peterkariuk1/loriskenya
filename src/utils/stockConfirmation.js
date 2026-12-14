@@ -101,7 +101,9 @@ export function buildStockChangeSummary({
   }
 
   const normalizedChanges = affectedChanges.map(normalizeChange);
-  if (!normalizedChanges.length) throw new Error("A stock confirmation needs at least one affected product.");
+  if (!normalizedChanges.length && type !== "shop_deletion") {
+    throw new Error("A stock confirmation needs at least one affected product.");
+  }
   const reduction = normalizedChanges.some((change) => change.change < 0);
   const largeChanges = normalizedChanges.filter((change) => (
     Math.abs(change.change) > 100 || (change.before > 0 && change.after === 0)

@@ -14,6 +14,8 @@ Required account profiles:
 
 For the cross-shop isolation check, assign two of the shop-admin accounts to different shops. Each print run uses one signed-in account; only comparing behavior between shops needs two accounts.
 
+The pre-confirmation count uses the product list already loaded on the Products page. If stock/shop columns are selected, the dialog queries only the permitted stock scope and reuses those stock results for printing; confirming the print refreshes the product collection. Closing the dialog clears its temporary stock cache.
+
 ## Checks
 
 1. **Product-only account**
@@ -24,8 +26,8 @@ For the cross-shop isolation check, assign two of the shop-admin accounts to dif
 
 2. **Stock-only account**
    - Open **Print options**. Confirm the assigned shop is shown as fixed and there is no shop selector.
-   - Confirm stock and the fixed shop location are included by default. Products with zero or missing shop-stock records are hidden by default.
-   - Turn off **Hide products with zero stock** and print again. Missing records appear as zero; every row still names only the assigned shop.
+   - Confirm stock and the fixed shop location are included by default, while **Hide products with zero stock** is off by default. Missing records appear as zero.
+   - Turn on **Hide products with zero stock** and print again. Confirm zero-stock products are removed, with a specific explanation if that leaves no rows; every remaining row still names only the assigned shop.
    - In DevTools Network, inspect the `shop_stock` query: it must include `shopId == <assigned shop id>`. It must not be unfiltered or request another shop.
 
 3. **Account with both product permissions**
@@ -36,8 +38,8 @@ For the cross-shop isolation check, assign two of the shop-admin accounts to dif
 
 5. **Super admin: All shops and one shop**
    - Open Print options and confirm the selector offers **All shops** and individual shops.
-   - Print **All shops** with stock enabled. Confirm each existing shop-stock document produces one product/shop row, the shop name identifies the row, zero quantities are hidden by default, and products with no stock document do not produce cross-product zero rows.
-   - Turn off **Hide products with zero stock**. Confirm stored zero-quantity documents appear, but products without a stock document still do not create rows.
+   - Print **All shops** with stock enabled. Confirm each existing shop-stock document produces one product/shop row, the shop name identifies the row, zero quantities are shown by default, and products with no stock document do not produce cross-product zero rows.
+   - Turn on **Hide products with zero stock**. Confirm stored zero-quantity documents are removed, but products without a stock document still do not create rows. If the query returns no documents, confirm the missing-stock warning and catalogue-only option are shown.
    - Select one shop and print. Confirm the scope names that shop, the query is constrained by its `shopId`, and a missing product/shop stock document is treated as zero when zeroes are shown.
 
 6. **Grouping and pagination**

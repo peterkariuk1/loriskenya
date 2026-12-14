@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { db } from '../../firebase/firebaseConfig';
 import { auth } from '../../firebase/firebaseConfig';
 import {
@@ -37,6 +37,13 @@ const formatMovementDate = (value) => {
   return date.getTime() ? date.toLocaleString('en-KE') : 'Pending';
 };
 
+const printCountSummary = (model) => {
+  const productLabel = model.productCount === 1 ? 'product' : 'products';
+  return model.productCount === model.rowCount
+    ? `${model.productCount} ${productLabel} will be printed.`
+    : `${model.productCount} ${productLabel} across ${model.rowCount} product/shop rows will be printed.`;
+};
+
 function UpdateProducts({ onAddProduct, actor }) {
   const [products, setProducts] = useState([]);
   const [filteredProducts, setFilteredProducts] = useState([]);
@@ -68,6 +75,12 @@ function UpdateProducts({ onAddProduct, actor }) {
   const [printLoading, setPrintLoading] = useState(false);
   const [printError, setPrintError] = useState('');
   const [printSummary, setPrintSummary] = useState('');
+  const [printPreviewLoading, setPrintPreviewLoading] = useState(false);
+  const [printPreviewError, setPrintPreviewError] = useState('');
+  const [printStockNotice, setPrintStockNotice] = useState('');
+  const [printEmptyMessage, setPrintEmptyMessage] = useState('');
+  const printStockCache = useRef(new Map());
+  const printPreviewRequest = useRef(0);
 
   const filteredMovements = useMemo(() => movements.filter((movement) => (
     (movementFilter === 'all' || movement.type === movementFilter)
@@ -81,11 +94,66 @@ function UpdateProducts({ onAddProduct, actor }) {
   const permissions = productPermissions(actor?.profile, actor?.shop);
   const canPrint = isSuperAdmin(actor?.profile) || permissions.editProduct || permissions.editStock;
   const superAdmin = isSuperAdmin(actor?.profile);
+  const canPrintStock = superAdmin || permissions.editStock;
+  const printActor = useMemo(() => ({
+    firebaseUser: actor?.firebaseUser,
+    profile: actor?.profile,
+    shop: actor?.shop,
+  }), [actor?.firebaseUser, actor?.profile, actor?.shop]);
+
+  const getPrintStockData = useCallback(async (options) => {
+    const includeStock = canPrintStock && options.includeStock === true;
+    const includeShop = canPrintStock && (
+      options.includeShop === true
+      || (!superAdmin && includeStock)
+      || (superAdmin && options.shopId === 'all' && includeStock)
+    );
+    if (!includeStock && !includeShop) {
+      return { rows: [], documentCount: 0, queried: false };
+    }
+
+    const shopId = superAdmin ? (options.shopId || 'all') : actor?.shop?.id;
+    if (!superAdmin && !shopId) {
+      throw new Error('Your assigned shop could not be verified. No stock was requested.');
+    }
+
+    const cacheKey = superAdmin && shopId === 'all' ? 'all' : String(shopId);
+    if (printStockCache.current.has(cacheKey)) return printStockCache.current.get(cacheKey);
+
+    const stockCollection = collection(db, 'shop_stock');
+    const stockQuery = superAdmin && shopId === 'all'
+      ? stockCollection
+      : query(stockCollection, where('shopId', '==', shopId));
+    const stockPromise = getDocs(stockQuery)
+      .then((snapshot) => ({
+        rows: snapshot.docs.map((stockDoc) => ({
+          id: stockDoc.id,
+          ...stockDoc.data(),
+        })),
+        documentCount: snapshot.size,
+        queried: true,
+      }))
+      .catch((error) => {
+        if (printStockCache.current.get(cacheKey) === stockPromise) {
+          printStockCache.current.delete(cacheKey);
+        }
+        throw error;
+      });
+    printStockCache.current.set(cacheKey, stockPromise);
+    return stockPromise;
+  }, [actor?.shop?.id, canPrintStock, superAdmin]);
 
   const openPrintDialog = async () => {
+    if (loading) return;
     setPrintDialogOpen(true);
     setPrintError('');
     setPrintSummary('');
+    setPrintPreviewError('');
+    setPrintStockNotice('');
+    setPrintEmptyMessage('');
+    setPrintPreviewLoading(false);
+    printStockCache.current.clear();
+    printPreviewRequest.current += 1;
     setPrintShopsError('');
     if (!superAdmin) {
       setPrintShops(actor?.shop ? [actor.shop] : []);
@@ -111,71 +179,86 @@ function UpdateProducts({ onAddProduct, actor }) {
     setPrintShopsError('');
     setPrintError('');
     setPrintSummary('');
+    setPrintPreviewError('');
+    setPrintStockNotice('');
+    setPrintEmptyMessage('');
+    setPrintPreviewLoading(false);
+    printPreviewRequest.current += 1;
+    printStockCache.current.clear();
   };
+
+  const previewPrint = useCallback(async (options) => {
+    const requestId = ++printPreviewRequest.current;
+    setPrintPreviewLoading(true);
+    setPrintPreviewError('');
+    setPrintError('');
+
+    try {
+      const stockData = await getPrintStockData(options);
+      const model = buildPrintModel({
+        products,
+        stockRows: stockData.rows,
+        shops: superAdmin ? printShops : (printActor.shop ? [printActor.shop] : []),
+        options,
+        actor: printActor,
+      });
+      if (requestId !== printPreviewRequest.current) return;
+      const previewDataSummary = stockData.queried
+        ? `Preview data: ${products.length} loaded products, stock query returned ${stockData.documentCount} docs.`
+        : `Preview data: ${products.length} loaded products; stock was not queried.`;
+      setPrintSummary(`${printCountSummary(model)} ${previewDataSummary}`);
+      setPrintStockNotice(model.stockNotice);
+      setPrintEmptyMessage(model.rowCount ? '' : model.emptyMessage);
+    } catch (error) {
+      if (requestId !== printPreviewRequest.current) return;
+      console.error('Unable to calculate product print preview:', error);
+      setPrintPreviewError(`Could not calculate the print count (${error.code || error.message || 'unknown error'}).`);
+      setPrintSummary('');
+      setPrintStockNotice('');
+      setPrintEmptyMessage('');
+    } finally {
+      if (requestId === printPreviewRequest.current) setPrintPreviewLoading(false);
+    }
+  }, [getPrintStockData, printActor, printShops, products, superAdmin]);
 
   const prepareAndPrint = async (options) => {
     if (printLoading || !canPrint) return;
     setPrintLoading(true);
     setPrintError('');
-    setPrintSummary('');
 
     try {
       const productsSnapshot = await getDocs(collection(db, 'products'));
-      const includeStock = (superAdmin || permissions.editStock) && options.includeStock === true;
-      const includeShop = (superAdmin || permissions.editStock)
-        && (options.includeShop === true || (!superAdmin) || (options.shopId === 'all' && includeStock));
-      const stockNeeded = includeStock || includeShop;
-      const stockShopId = superAdmin ? options.shopId : actor?.shop?.id;
-
-      if (stockNeeded && !superAdmin && !stockShopId) {
-        throw new Error('Your assigned shop could not be verified. No stock was requested.');
-      }
-
-      let stockSnapshot = null;
-      if (stockNeeded) {
-        const stockCollection = collection(db, 'shop_stock');
-        const stockQuery = superAdmin && stockShopId === 'all'
-          ? stockCollection
-          : query(stockCollection, where('shopId', '==', stockShopId));
-        stockSnapshot = await getDocs(stockQuery);
-      }
+      const stockData = await getPrintStockData(options);
 
       const freshProducts = productsSnapshot.docs.map((productDoc) => ({
         id: productDoc.id,
         ...productDoc.data(),
       }));
-      const freshStock = stockSnapshot?.docs.map((stockDoc) => ({
-        id: stockDoc.id,
-        ...stockDoc.data(),
-      })) || [];
-      const shopsForModel = superAdmin ? printShops : (actor?.shop ? [actor.shop] : []);
       const model = buildPrintModel({
         products: freshProducts,
-        stockRows: freshStock,
-        shops: shopsForModel,
+        stockRows: stockData.rows,
+        shops: superAdmin ? printShops : (printActor.shop ? [printActor.shop] : []),
         options,
         actor: {
-          ...actor,
-          displayName: actor?.firebaseUser?.displayName || actor?.profile?.displayName,
+          ...printActor,
+          displayName: printActor.firebaseUser?.displayName || printActor.profile?.displayName,
           printedAt: new Date(),
         },
       });
 
       const productReadCount = productsSnapshot.size;
-      const stockReadCount = stockSnapshot?.size || 0;
+      const stockReadCount = stockData.documentCount;
       const shopReadCount = superAdmin ? printShops.length : 0;
-      const productLabel = model.productCount === 1 ? 'product' : 'products';
-      const rowCountText = model.productCount === model.rowCount
-        ? `${model.productCount} ${productLabel} will be printed.`
-        : `${model.productCount} ${productLabel} across ${model.rowCount} product/shop rows will be printed.`;
       setPrintSummary(
-        `${rowCountText} Reads: ${productReadCount} product docs, ${stockReadCount} stock docs`
+        `${printCountSummary(model)} Reads: ${productReadCount} product docs, `
+        + (stockData.queried ? `${stockReadCount} stock docs` : 'no stock query')
         + (superAdmin ? `, ${shopReadCount} shop docs for the selector` : '')
         + '.'
       );
+      setPrintStockNotice(model.stockNotice);
+      setPrintEmptyMessage(model.rowCount ? '' : model.emptyMessage);
 
       if (!model.rowCount) {
-        setPrintError(model.emptyMessage || 'No products match the selected options.');
         return;
       }
 
@@ -423,7 +506,7 @@ function UpdateProducts({ onAddProduct, actor }) {
         <div className="update-actions">
           {onAddProduct && <button type="button" className="upload-button" onClick={onAddProduct}>Add Product</button>}
           {canPrint && (
-            <button type="button" className="update-action-btn product-print-button" onClick={openPrintDialog}>
+            <button type="button" className="update-action-btn product-print-button" onClick={openPrintDialog} disabled={loading}>
               <FiPrinter aria-hidden="true" /> Print
             </button>
           )}
@@ -650,14 +733,19 @@ function UpdateProducts({ onAddProduct, actor }) {
 
       {printDialogOpen && (
         <ProductPrintDialog
-          actor={{ ...actor, permissions }}
+          actor={{ ...printActor, permissions }}
           shops={printShops}
           shopsLoading={printShopsLoading}
           shopsError={printShopsError}
           loading={printLoading}
+          previewLoading={printPreviewLoading}
+          previewError={printPreviewError}
           error={printError}
           summary={printSummary}
+          stockNotice={printStockNotice}
+          emptyMessage={printEmptyMessage}
           onClose={closePrintDialog}
+          onPreview={previewPrint}
           onPrepare={prepareAndPrint}
         />
       )}

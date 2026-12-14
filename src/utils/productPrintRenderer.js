@@ -96,6 +96,7 @@ const printStyles = `
   .print-header p { margin: 1mm 0; }
   .print-summary { margin-top: 3mm !important; font-weight: 600; }
   .print-options-summary { font-size: 9pt; }
+  .print-stock-notice { margin-top: 2mm !important; padding: 2mm; border: 1px solid #000; font-size: 9pt; }
   .print-group { margin: 0 0 6mm; }
   .print-group-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8mm; margin: 5mm 0 2mm; padding: 2mm 0; border-bottom: 1.5px solid #000; break-after: avoid-page; page-break-after: avoid; }
   .print-group-heading span { font-size: 13pt; font-weight: 700; }
@@ -143,6 +144,9 @@ export function renderProductPrintHtml(model) {
         { productCount: model.rowCount, totalUnits: model.totalUnits }
       );
   const footer = `<footer class="print-footer">${escapePrintHtml(model.scopeLabel)}</footer>`;
+  const stockNotice = model.stockNotice && !model.emptyMessage?.includes(model.stockNotice)
+    ? `<p class="print-stock-notice">${escapePrintHtml(model.stockNotice)}</p>`
+    : "";
 
   return `<!doctype html>
 <html lang="en">
@@ -159,6 +163,7 @@ export function renderProductPrintHtml(model) {
         <p><strong>Shop:</strong> ${escapePrintHtml(model.scopeLabel)}</p>
         <p><strong>Printed by:</strong> ${escapePrintHtml(model.printedBy)} · ${escapePrintHtml(formatDateTime(model.printedAt))}</p>
         <p class="print-options-summary">${escapePrintHtml(model.summary)}</p>
+        ${stockNotice}
         <p class="print-summary">${escapePrintHtml(rowSummary)}</p>
       </header>
       ${body}

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { isSuperAdmin, productPermissions } from "../utils/adminAccess.js";
 
 const STORAGE_KEY = "admin-products-print-options-v1";
@@ -10,7 +10,7 @@ const createDefaults = ({ canPrintStock, superAdmin, shopId }) => ({
   includePrice: true,
   includeStock: canPrintStock,
   includeShop: canPrintStock,
-  hideZeroStock: canPrintStock,
+  hideZeroStock: false,
   shopId: superAdmin ? "all" : shopId,
 });
 
@@ -44,9 +44,14 @@ function ProductPrintDialog({
   shopsLoading = false,
   shopsError = "",
   loading = false,
+  previewLoading = false,
+  previewError = "",
   error = "",
   summary = "",
+  stockNotice = "",
+  emptyMessage = "",
   onClose,
+  onPreview,
   onPrepare,
 }) {
   const profile = actor?.profile;
@@ -66,7 +71,7 @@ function ProductPrintDialog({
       next.hideZeroStock = false;
     } else if (!superAdmin) {
       next.shopId = actor?.shop?.id || "";
-      next.includeShop = true;
+      if (next.includeStock) next.includeShop = true;
     } else if (!shopsLoading && shops.length && next.shopId !== "all"
       && !shops.some((shop) => shop.id === next.shopId)) {
       next.shopId = "all";
@@ -81,7 +86,7 @@ function ProductPrintDialog({
       if (!canPrintStock) {
         next.includeStock = false;
         next.includeShop = false;
-      } else if (!superAdmin) {
+      } else if (!superAdmin && next.includeStock) {
         next.shopId = actor?.shop?.id || "";
         next.includeShop = true;
       } else if (next.shopId === "all" && next.includeStock) {
@@ -97,8 +102,18 @@ function ProductPrintDialog({
     ? "all"
     : options.shopId;
   const allShopsNeedsLocation = superAdmin && selectedShopId === "all" && options.includeStock;
-  const locationDisabled = !canPrintStock || !superAdmin || allShopsNeedsLocation;
-  const canConfirm = !loading && !shopsLoading && !shopsError;
+  const locationDisabled = !canPrintStock || allShopsNeedsLocation;
+  const canConfirm = !loading && !previewLoading && !shopsLoading && !shopsError
+    && Boolean(summary) && !emptyMessage && !previewError;
+  const canSwitchToCatalogue = Boolean(
+    stockNotice || (options.includeStock && emptyMessage.includes("all hidden by: Hide zero stock"))
+  );
+  const showStockNotice = stockNotice && !emptyMessage.includes(stockNotice);
+
+  useEffect(() => {
+    if (shopsLoading || shopsError) return;
+    onPreview?.({ ...options, shopId: selectedShopId });
+  }, [options, selectedShopId, shopsLoading, shopsError, onPreview]);
 
   return (
     <div className="update-modal-backdrop product-print-backdrop" onClick={loading ? undefined : onClose}>
@@ -185,7 +200,7 @@ function ProductPrintDialog({
                 <Checkbox
                   checked={options.includeShop}
                   onChange={(event) => updateOptions({ includeShop: event.target.checked })}
-                  disabled={locationDisabled}
+                  disabled={locationDisabled || (!superAdmin && options.includeStock)}
                 >
                   Shop location{!superAdmin ? ` · ${actor?.shop?.name || "Assigned shop"}` : ""}
                 </Checkbox>
@@ -205,9 +220,27 @@ function ProductPrintDialog({
 
           {shopsLoading && <p className="product-print-status" role="status">Loading shop list…</p>}
           {shopsError && <p className="product-print-error" role="alert">{shopsError}</p>}
+          {previewLoading && <p className="product-print-status" role="status">Calculating products for these options…</p>}
+          {previewError && <p className="product-print-error" role="alert">{previewError}</p>}
+          {showStockNotice && <p className="product-print-status" role="status">{stockNotice}</p>}
+          {emptyMessage && <p className="product-print-error" role="alert">{emptyMessage}</p>}
           {error && <p className="product-print-error" role="alert">{error}</p>}
           {summary && <p className="product-print-status" role="status">{summary}</p>}
           {loading && <p className="product-print-status" role="status">Refreshing products and stock…</p>}
+          {canSwitchToCatalogue && canPrintStock && (
+            <button
+              type="button"
+              className="update-cancel-btn product-print-catalogue-action"
+              onClick={() => updateOptions({
+                includeStock: false,
+                includeShop: false,
+                hideZeroStock: false,
+              })}
+              disabled={previewLoading || loading}
+            >
+              Print catalogue without stock columns
+            </button>
+          )}
         </div>
 
         <footer className="product-print-actions">

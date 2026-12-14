@@ -55,6 +55,22 @@ test("renderer repeats table headings, prints Nairobi metadata, totals, and blac
   assert.doesNotMatch(html, /<img|https?:\/\//);
 });
 
+test("renderer prints the missing-stock warning", () => {
+  const model = buildPrintModel({
+    products: [{ id: "p1", name: "Amber", price: 1200 }],
+    stockRows: [],
+    shops: [{ id: "shop-a", name: "CBD" }],
+    actor: {
+      profile: { uid: "staff", role: "admin", shopId: "shop-a" },
+      shop: { id: "shop-a", name: "CBD", active: true, permissions: { products: { editStock: true } } },
+    },
+    options: { includeStock: true, includeShop: true },
+  });
+  const html = renderProductPrintHtml(model);
+
+  assert.match(html, /No stock records exist for CBD yet\. Run the stock initialization \(Shops page\) or record stock first\./);
+});
+
 test("filename uses a normalized scope slug and the Nairobi date", () => {
   const model = buildPrintModel({
     products: [],

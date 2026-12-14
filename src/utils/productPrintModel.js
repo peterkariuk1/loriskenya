@@ -70,27 +70,19 @@ const resolveOptions = (options, actor) => {
     includePrice: options.includePrice !== false,
     includeStock,
     includeShop: canPrintStock
-      && (!superAdmin || requestedShopColumn || (scopeShopId === "all" && includeStock)),
+      && (requestedShopColumn
+        || (!superAdmin && includeStock)
+        || (superAdmin && scopeShopId === "all" && includeStock)),
     groupByGender: options.groupByGender === true,
     groupByCategory: options.groupByCategory === true,
     startGroupsOnNewPage: options.startGroupsOnNewPage === true,
-    hideZeroStock: includeStock && options.hideZeroStock !== false,
+    hideZeroStock: includeStock && options.hideZeroStock === true,
   };
 };
 
 const stockKey = (shopId, productId) => `${shopId}\u0000${productId}`;
 
 const buildRows = ({ products, stockRows, shops, resolved }) => {
-  const productsById = new Map(products.map((product) => [String(product.id), product]));
-  const shopsById = new Map(shops.map((shop) => [String(shop.id), shop]));
-  const stockByKey = new Map();
-
-  stockRows.forEach((stock) => {
-    if (stock?.shopId && stock?.productId) {
-      stockByKey.set(stockKey(String(stock.shopId), String(stock.productId)), stock);
-    }
-  });
-
   const createRow = (product, quantity, shop) => {
     const row = {
       productId: String(product.id || ""),
@@ -105,36 +97,52 @@ const buildRows = ({ products, stockRows, shops, resolved }) => {
   };
 
   if (!resolved.canPrintStock || (!resolved.includeStock && !resolved.includeShop)) {
-    return sortProducts(products).map((product) => createRow(product));
+    const rows = sortProducts(products).map((product) => createRow(product));
+    return { rows, afterStockRowJoin: rows.length };
   }
 
+  const productsById = new Map(products.map((product) => [String(product.id), product]));
+  const shopsById = new Map(shops.map((shop) => [String(shop.id), shop]));
+  const stockByKey = new Map();
+
+  stockRows.forEach((stock) => {
+    if (stock?.shopId && stock?.productId) {
+      stockByKey.set(stockKey(String(stock.shopId), String(stock.productId)), stock);
+    }
+  });
+
   if (resolved.superAdmin && resolved.scopeShopId === "all") {
-    const rows = [];
+    const joinedRows = [];
     stockRows.forEach((stock) => {
       const product = productsById.get(String(stock.productId));
       const shop = shopsById.get(String(stock.shopId));
       if (!product || !shop) return;
       const quantity = asQuantity(stock.quantity);
-      if (resolved.hideZeroStock && quantity <= 0) return;
-      rows.push(createRow(product, quantity, shop));
+      joinedRows.push({ row: createRow(product, quantity, shop), quantity });
     });
-    return rows.sort((left, right) => (
-      compareText(left.productName, right.productName)
-      || compareText(left.shopName || "", right.shopName || "")
-      || compareText(left.productId, right.productId)
-    ));
+    const rows = joinedRows
+      .filter(({ quantity }) => !resolved.hideZeroStock || quantity > 0)
+      .map(({ row }) => row)
+      .sort((left, right) => (
+        compareText(left.productName, right.productName)
+        || compareText(left.shopName || "", right.shopName || "")
+        || compareText(left.productId, right.productId)
+      ));
+    return { rows, afterStockRowJoin: joinedRows.length };
   }
 
   const shop = shopsById.get(String(resolved.scopeShopId)) || resolved.shop || null;
 
-  return sortProducts(products)
+  const joinedRows = sortProducts(products)
     .map((product) => {
       const stock = stockByKey.get(stockKey(String(resolved.scopeShopId), String(product.id)));
       const quantity = asQuantity(stock?.quantity);
       return { product, quantity, shop };
-    })
+    });
+  const rows = joinedRows
     .filter(({ quantity }) => !resolved.hideZeroStock || quantity > 0)
     .map(({ product, quantity, shop: rowShop }) => createRow(product, quantity, rowShop));
+  return { rows, afterStockRowJoin: joinedRows.length };
 };
 
 const summarizeOptions = (resolved) => {
@@ -221,16 +229,22 @@ const groupedSections = (rows, resolved) => {
 
 export function buildPrintModel({ products = [], stockRows = [], shops = [], options = {}, actor = {} } = {}) {
   const resolved = resolveOptions(options, actor);
+  const inputProducts = Array.isArray(products) ? products : [];
+  const permittedProducts = resolved.canPrint ? inputProducts : [];
+  const stockQueryNeeded = resolved.canPrintStock && (resolved.includeStock || resolved.includeShop);
+  const inputStockRows = stockQueryNeeded && Array.isArray(stockRows) ? stockRows : [];
   const shopList = Array.isArray(shops) ? shops : [];
-  const rows = resolved.canPrint
-    ? buildRows({
-      products: Array.isArray(products) ? products : [],
-      stockRows: Array.isArray(stockRows) ? stockRows : [],
-      shops: shopList,
-      resolved: { ...resolved, shop: actor?.shop },
-    })
-    : [];
+  const builtRows = buildRows({
+    products: permittedProducts,
+    stockRows: inputStockRows,
+    shops: shopList,
+    resolved: { ...resolved, shop: actor?.shop },
+  });
+  const rows = builtRows.rows;
   const sections = groupedSections(rows, resolved);
+  const afterGrouping = sections.length
+    ? sections.reduce((total, section) => total + section.productCount, 0)
+    : rows.length;
   const productCount = new Set(rows.map((row) => row.productId)).size;
   const totalUnits = resolved.includeStock
     ? rows.reduce((sum, row) => sum + row.stockQuantity, 0)
@@ -251,6 +265,25 @@ export function buildPrintModel({ products = [], stockRows = [], shops = [], opt
     || "Unknown user";
   const printedAt = actor?.printedAt instanceof Date ? actor.printedAt : new Date();
   const stockList = resolved.includeStock || resolved.includeShop;
+  const stockNotice = stockQueryNeeded && inputStockRows.length === 0
+    ? `No stock records exist for ${scopeLabel} yet. Run the stock initialization (Shops page) or record stock first.`
+    : "";
+  let emptyMessage = "";
+  if (!rows.length) {
+    if (!permittedProducts.length) {
+      emptyMessage = resolved.canPrint
+        ? "No products are available to print."
+        : "Your permissions do not allow printing these products.";
+    } else if (resolved.hideZeroStock) {
+      emptyMessage = stockNotice
+        ? `${stockNotice} ${permittedProducts.length} products found; all hidden by: Hide zero stock. Untick it or add stock records. Deselect stock columns to print the catalogue instead.`
+        : `${permittedProducts.length} products found; all hidden by: Hide zero stock. Untick it or add stock records. Deselect stock columns to print the catalogue instead.`;
+    } else if (stockNotice) {
+      emptyMessage = `${stockNotice} ${permittedProducts.length} products are available, but no stock rows match this scope. Deselect stock columns to print the catalogue instead.`;
+    } else {
+      emptyMessage = "No products match the selected print options.";
+    }
+  }
 
   return {
     title: stockList ? "Stock list" : "Product list",
@@ -278,6 +311,15 @@ export function buildPrintModel({ products = [], stockRows = [], shops = [], opt
     productCount,
     rowCount: rows.length,
     totalUnits,
-    emptyMessage: rows.length === 0 ? "No products match" : "",
+    stockNotice,
+    emptyMessage,
+    debug: {
+      productsLoaded: inputProducts.length,
+      afterPermissionFiltering: permittedProducts.length,
+      afterStockRowJoin: builtRows.afterStockRowJoin,
+      afterZeroStockFilter: rows.length,
+      afterGrouping,
+      groupCount: sections.length,
+    },
   };
 }

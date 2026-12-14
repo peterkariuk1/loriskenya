@@ -86,7 +86,7 @@ test("super-admin All shops prints existing stock rows only and can include stor
     stockRows,
     shops,
     actor: superAdmin,
-    options: { shopId: "all", includeStock: true, includeShop: true },
+    options: { shopId: "all", includeStock: true, includeShop: true, hideZeroStock: true },
   });
   assert.deepEqual(
     hidden.rows.map((row) => [row.productId, row.shopName, row.stockQuantity]),
@@ -180,6 +180,7 @@ test("gender and category grouping nests categories inside gender and calculates
   assert.equal(men.title, "Men's products");
   assert.equal(men.children[0].title, "Auto Perfumes");
   assert.equal(men.productCount, 1);
+  assert.equal(model.debug.afterGrouping, model.rowCount);
   assert.equal(men.totalUnits, 0);
   assert.equal(model.totalUnits, 5);
   assert.equal(model.sections.find((section) => section.title === "Women's products").totalUnits, 3);
@@ -210,7 +211,7 @@ test("empty, unauthorized and 1,000-product catalogues produce predictable model
     actor: shopActor({ editProduct: true, editStock: false }),
   });
   assert.equal(empty.rowCount, 0);
-  assert.equal(empty.emptyMessage, "No products match");
+  assert.equal(empty.emptyMessage, "No products are available to print.");
 
   const denied = buildPrintModel({ products, actor: { profile: { role: "customer" } } });
   assert.equal(denied.rowCount, 0);
@@ -230,4 +231,97 @@ test("empty, unauthorized and 1,000-product catalogues produce predictable model
   assert.equal(many.rowCount, 1000);
   assert.equal(many.rows[0].productName, "Perfume 0");
   assert.equal(many.rows[999].productName, "Perfume 999");
+});
+
+test("catalogue printing ignores stock rows and keeps every permitted product", () => {
+  const unreadableStockRows = new Proxy([], {
+    get(target, property, receiver) {
+      if (property === Symbol.iterator || property === "forEach") {
+        throw new Error("Catalogue printing must not inspect stock rows");
+      }
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  const model = buildPrintModel({
+    products,
+    stockRows: unreadableStockRows,
+    actor: shopActor({ editProduct: true, editStock: false }),
+    options: { includeStock: true, includeShop: true },
+  });
+
+  assert.equal(model.rowCount, products.length);
+  assert.equal(model.debug.afterPermissionFiltering, products.length);
+  assert.equal(model.debug.afterStockRowJoin, products.length);
+  assert.equal(model.debug.afterZeroStockFilter, products.length);
+  assert.equal(model.debug.afterGrouping, products.length);
+  assert.deepEqual(model.columns.map((column) => column.key), ["productName", "price"]);
+});
+
+test("empty stock results default to visible zero rows and explain missing records", () => {
+  const actor = shopActor({ editProduct: false, editStock: true });
+  const defaults = buildPrintModel({
+    products,
+    stockRows: [],
+    shops,
+    actor,
+    options: { includeStock: true, includeShop: true },
+  });
+  assert.equal(defaults.options.hideZeroStock, false);
+  assert.equal(defaults.rowCount, products.length);
+  assert.ok(defaults.rows.every((row) => row.stockQuantity === 0));
+  assert.equal(
+    defaults.stockNotice,
+    "No stock records exist for CBD yet. Run the stock initialization (Shops page) or record stock first."
+  );
+
+  const hidden = buildPrintModel({
+    products,
+    stockRows: [],
+    shops,
+    actor,
+    options: { includeStock: true, includeShop: true, hideZeroStock: true },
+  });
+  assert.equal(hidden.rowCount, 0);
+  assert.match(hidden.emptyMessage, /No stock records exist for CBD yet\./);
+  assert.match(hidden.emptyMessage, /5 products found; all hidden by: Hide zero stock\./);
+  assert.match(hidden.emptyMessage, /Deselect stock columns to print the catalogue instead\./);
+});
+
+test("print diagnostics count products through permission, join, filtering and grouping", () => {
+  const manyProducts = Array.from({ length: 277 }, (_, index) => ({
+    id: `p-${index}`,
+    name: `Perfume ${index}`,
+  }));
+  const actor = shopActor({ editProduct: true, editStock: true });
+  const cases = [
+    {
+      options: { includeStock: false, includeShop: false },
+      counts: [277, 277, 277, 277, 277],
+    },
+    {
+      options: { includeStock: true, includeShop: true, hideZeroStock: true },
+      counts: [277, 277, 277, 0, 0],
+    },
+    {
+      options: { includeStock: true, includeShop: true, hideZeroStock: false },
+      counts: [277, 277, 277, 277, 277],
+    },
+  ];
+
+  cases.forEach(({ options, counts }) => {
+    const model = buildPrintModel({
+      products: manyProducts,
+      stockRows: [],
+      shops,
+      actor,
+      options,
+    });
+    assert.deepEqual([
+      model.debug.productsLoaded,
+      model.debug.afterPermissionFiltering,
+      model.debug.afterStockRowJoin,
+      model.debug.afterZeroStockFilter,
+      model.debug.afterGrouping,
+    ], counts);
+  });
 });

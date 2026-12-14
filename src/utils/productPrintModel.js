@@ -244,6 +244,7 @@ export function buildPrintModel({ products = [], stockRows = [], shops = [], opt
   const profile = profileOf(actor);
   const printedBy = asText(actor?.displayName)
     || asText(actor?.firebaseUser?.displayName)
+    || asText(profile?.displayName)
     || [profile?.firstName, profile?.lastName || profile?.secondName].filter(Boolean).join(" ")
     || asText(profile?.email)
     || "Unknown user";

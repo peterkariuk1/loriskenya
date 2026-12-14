@@ -200,6 +200,20 @@ const Checkout = () => {
         userDisplayName: user ? user.displayName || "" : formData.fullName,
       });
 
+      if (!user) {
+        try {
+          sessionStorage.setItem(`guest-order:${orderId}`, JSON.stringify({
+            createdAt: orderData.createdAt.toISOString(),
+            total: orderData.total,
+            itemCount: orderData.items.length,
+            status: orderData.status,
+            orderMethod: orderData.orderMethod,
+          }));
+        } catch (storageError) {
+          console.warn("Guest order summary could not be saved for this browser session.", storageError);
+        }
+      }
+
       await sendOrderConfirmationEmail(orderData);
 
       clearCart();

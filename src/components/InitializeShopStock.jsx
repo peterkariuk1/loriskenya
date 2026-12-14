@@ -75,8 +75,8 @@ function InitializeShopStock({ actor }) {
     const changedShops = shops.filter((shop) => (
       shop.id === selectedShop.id || shop.isMain === true
     ));
-    if (changedShops.length * 2 > 400) {
-      setShopError("There are too many shops to update atomically. Reduce the number of main-shop flags before retrying.");
+    if (changedShops.length > 9) {
+      setShopError("The rules access-call limit permits updating at most 9 shop/directory pairs at once. Correct extra main-shop flags before retrying.");
       return;
     }
 
@@ -113,10 +113,16 @@ function InitializeShopStock({ actor }) {
     setProgress(null);
     setConfirmed(false);
     try {
+      if (!isSuperAdmin(actor?.profile)) {
+        throw new Error("The current profile is not authorized as a super admin.");
+      }
       const [productSnapshot, stockSnapshot] = await Promise.all([
         getDocs(collection(db, "products")),
         getDocs(query(collection(db, "shop_stock"), where("shopId", "==", selectedShop.id))),
       ]);
+      if (stockSnapshot.docs.some((stockDoc) => stockDoc.data().shopId !== selectedShop.id)) {
+        throw new Error("The stock query returned a record outside the selected shop.");
+      }
       const products = productSnapshot.docs.map((productDoc) => ({
         id: productDoc.id,
         ...productDoc.data(),
@@ -130,6 +136,11 @@ function InitializeShopStock({ actor }) {
         products,
         plan,
         stockDocumentsRead: stockSnapshot.size,
+        preflightMessage: (
+          "Read-only preflight verified the loaded super-admin profile, active main shop, product catalog, "
+          + "and selected-shop stock query. Firestore has no client-side dry-run for create permissions; "
+          + "the first batch commit is the definitive write-rule check."
+        ),
       });
     } catch (error) {
       setRunError(`Could not prepare the initialization preview (${error.code || error.message || "unknown error"}).`);
@@ -158,7 +169,7 @@ function InitializeShopStock({ actor }) {
     setRunError("");
     setResult(null);
 
-    const failures = [];
+    const failedBatches = [];
     let createdProducts = 0;
     let createdUnits = 0;
     let processedProducts = preview.plan.skips.length;
@@ -213,11 +224,15 @@ function InitializeShopStock({ actor }) {
           createdProducts += batchPlan.products.length;
           createdUnits += batchPlan.products.reduce((sum, item) => sum + item.quantity, 0);
         } catch (error) {
-          batchPlan.products.forEach((item) => failures.push({
-            productId: item.productId,
-            productName: item.productName,
-            error: error.code || error.message || "batch-failed",
-          }));
+          failedBatches.push({
+            batchNumber: batchIndex + 1,
+            productCount: batchPlan.products.length,
+            productNames: batchPlan.products.map((item) => item.productName),
+            writeCount: batchPlan.writeCount,
+            estimatedRuleAccessCalls: batchPlan.estimatedRuleAccessCalls,
+            code: error.code || "unknown-error",
+            message: error.message || "The atomic batch was rejected.",
+          });
         }
 
         processedProducts += batchPlan.products.length;
@@ -227,6 +242,7 @@ function InitializeShopStock({ actor }) {
           currentBatch: batchIndex + 1,
           batchCount: preview.plan.batches.length,
         });
+        if (failedBatches.length) break;
       }
 
       const [verifiedProductsSnapshot, allStockSnapshot] = await Promise.all([
@@ -263,7 +279,7 @@ function InitializeShopStock({ actor }) {
         createdProducts,
         createdUnits,
         skippedProducts: preview.plan.skips.length,
-        failures,
+        failedBatches,
         mismatches,
         invalidStockRows,
         verifiedProducts: verifiedProducts.length,
@@ -347,12 +363,13 @@ function InitializeShopStock({ actor }) {
           {preview && (
             <div className="stock-tool-preview">
               <h2>Preflight summary</h2>
+              <p>{preview.preflightMessage}</p>
               <ul>
                 <li>Products loaded: {preview.plan.totalProducts}</li>
                 <li>New stock records to create: {preview.plan.creates.length}</li>
                 <li>Products already initialized and skipped: {preview.plan.skips.length}</li>
                 <li>Units to assign: {preview.plan.totalUnits.toLocaleString()}</li>
-                <li>Writes: {preview.plan.writeCount.toLocaleString()} total, in batches of no more than 400 writes</li>
+                <li>Writes: {preview.plan.writeCount.toLocaleString()} total, in batches of at most 5 products / 10 writes (estimated maximum 17 rules access calls)</li>
                 <li>
                   Preview reads: {preview.plan.totalProducts} product documents and {preview.stockDocumentsRead} existing stock documents.
                   Verification will read products again and the full shop_stock collection.
@@ -399,25 +416,34 @@ function InitializeShopStock({ actor }) {
 
           {progress && (
             <div className="stock-tool-progress" role="status" aria-live="polite">
-              <strong>Processed {progress.processed} / {progress.total} products</strong>
+              <strong>Attempted {progress.processed} / {progress.total} products</strong>
               <span>Batch {progress.currentBatch} / {progress.batchCount}</span>
               <progress max={Math.max(progress.total, 1)} value={progress.processed} />
             </div>
           )}
 
           {result && (
-            <div className={`stock-tool-result ${result.failures.length || result.mismatches.length || result.invalidStockRows.length ? "stock-tool-warning" : ""}`} role="status">
+            <div className={`stock-tool-result ${result.failedBatches.length || result.mismatches.length || result.invalidStockRows.length ? "stock-tool-warning" : ""}`} role="status">
               <h2>Initialization result</h2>
               <ul>
                 <li>Created: {result.createdProducts} stock records ({result.createdUnits.toLocaleString()} units)</li>
                 <li>Skipped: {result.skippedProducts} existing stock records</li>
-                <li>Failed products: {result.failures.length}</li>
+                <li>Failed batches: {result.failedBatches.length}</li>
                 <li>Cross-shop total mismatches: {result.mismatches.length}</li>
                 <li>Invalid stock documents: {result.invalidStockRows.length}</li>
                 <li>Verification read: {result.verifiedProducts} product documents and {result.stockDocuments} stock documents.</li>
               </ul>
-              {result.failures.length > 0 && (
-                <details><summary>Failed products</summary><ul>{result.failures.map((item, index) => <li key={`${item.productId}-${index}`}>{item.productName} ({item.productId}): {item.error}</li>)}</ul></details>
+              {result.failedBatches.length > 0 && (
+                <details>
+                  <summary>Failed batch details</summary>
+                  <ul>{result.failedBatches.map((item) => (
+                    <li key={item.batchNumber}>
+                      Batch {item.batchNumber}: {item.productCount} products, {item.writeCount} writes,
+                      estimated {item.estimatedRuleAccessCalls} rules access calls. {item.code}: {item.message}
+                      <ul>{item.productNames.map((name, index) => <li key={`${item.batchNumber}-${index}`}>{name}</li>)}</ul>
+                    </li>
+                  ))}</ul>
+                </details>
               )}
               {result.mismatches.length > 0 && (
                 <details><summary>Products whose total differs</summary><ul>{result.mismatches.map((item) => <li key={item.productId}>{item.productName} ({item.productId}): product total {item.expected}, shop total {item.actual}</li>)}</ul></details>

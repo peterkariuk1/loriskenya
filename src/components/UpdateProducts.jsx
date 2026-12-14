@@ -513,7 +513,9 @@ function UpdateProducts({ onAddProduct, actor }) {
         </div>
 
         <div className="update-actions">
-          {onAddProduct && <button type="button" className="upload-button" onClick={onAddProduct}>Add Product</button>}
+          {onAddProduct && (superAdmin || permissions.editProduct) && (
+            <button type="button" className="upload-button" onClick={onAddProduct}>Add Product</button>
+          )}
           {canPrint && (
             <button type="button" className="update-action-btn product-print-button" onClick={openPrintDialog} disabled={loading}>
               <FiPrinter aria-hidden="true" /> Print
@@ -575,8 +577,8 @@ function UpdateProducts({ onAddProduct, actor }) {
                 <th>Name</th>
                 <th>Category</th>
                 <th>Price</th>
-                <th>Stock Status</th>
-                <th>Quantity</th>
+                {canManageStock && <th>Stock Status</th>}
+                {canManageStock && <th>Quantity</th>}
                 <th>Actions</th>
               </tr>
             </thead>
@@ -604,14 +606,16 @@ function UpdateProducts({ onAddProduct, actor }) {
                   </td>
                   <td>{product.category || 'Uncategorized'}</td>
                   <td>{`KSh ${parseFloat(product.price).toLocaleString()}`}</td>
-                  <td>
-                    <span className={`update-status-badge ${getStockQuantity(product) > 0 ? 'in-stock' : 'out-stock'}`}>
-                      {getStockLabel(product)}
-                    </span>
-                  </td>
-                  <td>{`${Number(product.stockQuantity) || 0} units`}</td>
+                  {canManageStock && (
+                    <td>
+                      <span className={`update-status-badge ${getStockQuantity(product) > 0 ? 'in-stock' : 'out-stock'}`}>
+                        {getStockLabel(product)}
+                      </span>
+                    </td>
+                  )}
+                  {canManageStock && <td>{`${Number(product.stockQuantity) || 0} units`}</td>}
                   <td className="update-actions-cell" onClick={(event) => event.stopPropagation()}>
-                    <button
+                    {(superAdmin || permissions.editProduct) && <button
                       type="button"
                       className="update-action-btn update-edit-btn"
                       onClick={() => setEditTarget(product)}
@@ -619,8 +623,8 @@ function UpdateProducts({ onAddProduct, actor }) {
                       aria-label={`Edit ${product.name}`}
                     >
                       <FiEdit /> Edit
-                    </button>
-                    <button
+                    </button>}
+                    {superAdmin && <button
                       type="button"
                       className="update-action-btn update-delete-btn"
                       onClick={() => openDeleteDialog(product)}
@@ -628,7 +632,7 @@ function UpdateProducts({ onAddProduct, actor }) {
                       aria-label={`Delete ${product.name}`}
                     >
                       <FiTrash2 /> Delete
-                    </button>
+                    </button>}
                   </td>
                 </tr>
               ))}

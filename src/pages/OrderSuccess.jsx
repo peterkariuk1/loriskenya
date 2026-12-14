@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import "../styles/order-success.css";
 import logoImage from "../assets/lorislogo.png";
@@ -15,7 +15,32 @@ const OrderSuccess = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  // Fetch the existing order from Firestore
+  const setDetails = useCallback((data) => {
+    let formattedDate = "Just now";
+    if (data.createdAt) {
+      const date = data.createdAt.toDate
+        ? data.createdAt.toDate()
+        : new Date(data.createdAt);
+
+      formattedDate = date.toLocaleString("en-KE", {
+        year: "numeric",
+        month: "long",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    }
+
+    setOrderDetails({
+      id: orderId,
+      date: formattedDate,
+      total: Number(data.total || 0).toLocaleString() + " KSh",
+      items: data.items?.length ?? data.itemCount ?? 0,
+      status: data.status,
+      orderMethod: data.orderMethod || (via === "whatsapp" ? "whatsapp" : "website"),
+    });
+  }, [orderId, via]);
+
   useEffect(() => {
     const fetchOrderFromFirestore = async () => {
       try {
@@ -25,47 +50,27 @@ const OrderSuccess = () => {
           return;
         }
 
-        // First try to get from public orders collection
+        const user = auth.currentUser;
+        if (!user) {
+          const guestSummary = sessionStorage.getItem(`guest-order:${orderId}`);
+          if (!guestSummary) {
+            setError("Guest order details are unavailable in this browser session.");
+            return;
+          }
+          setDetails(JSON.parse(guestSummary));
+          return;
+        }
+
         const orderRef = doc(db, "orders", orderId);
         let orderSnap = await getDoc(orderRef);
 
-        // If not found in public collection and user is logged in, try user's collection
         if (!orderSnap.exists()) {
-          const user = auth.currentUser;
-          if (user) {
-            const userOrderRef = doc(db, "users", user.uid, "orders", orderId);
-            orderSnap = await getDoc(userOrderRef);
-          }
+          const userOrderRef = doc(db, "users", user.uid, "orders", orderId);
+          orderSnap = await getDoc(userOrderRef);
         }
 
         if (orderSnap.exists()) {
-          const data = orderSnap.data();
-
-          // Format date if timestamp exists
-          let formattedDate = "Just now";
-          if (data.createdAt) {
-            const date = data.createdAt.toDate
-              ? data.createdAt.toDate()
-              : new Date(data.createdAt);
-
-            formattedDate = date.toLocaleString("en-KE", {
-              year: "numeric",
-              month: "long",
-              day: "numeric",
-              hour: "2-digit",
-              minute: "2-digit",
-            });
-          }
-
-          // Set order details for display
-          setOrderDetails({
-            id: orderId,
-            date: formattedDate,
-            total: data.total.toLocaleString() + " KSh",
-            items: data.items.length,
-            status: data.status,
-            orderMethod: data.orderMethod || (via === 'whatsapp' ? 'whatsapp' : 'website')
-          });
+          setDetails(orderSnap.data());
         } else {
           setError("Order not found");
         }
@@ -78,7 +83,7 @@ const OrderSuccess = () => {
     };
 
     fetchOrderFromFirestore();
-  }, [orderId, via]);
+  }, [orderId, setDetails, via]);
 
   // Determine the order method - from database, URL param, or default
   const orderMethod = orderDetails?.orderMethod || (via === 'whatsapp' ? 'whatsapp' : 'website');

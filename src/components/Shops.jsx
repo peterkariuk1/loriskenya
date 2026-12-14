@@ -185,13 +185,18 @@ function Shops() {
         : doc(collection(db, "shops"));
       const shopId = shopRef.id;
       const now = serverTimestamp();
+      const mainShopsToClear = form.isMain
+        ? shops.filter((item) => item.isMain && item.id !== shopId)
+        : [];
+      if (mainShopsToClear.length + 1 > 9) {
+        setError("The rules access-call limit permits updating at most 9 shop/directory pairs at once. Correct extra main-shop flags before retrying.");
+        return;
+      }
 
       if (form.isMain) {
-        shops
-          .filter((item) => item.isMain && item.id !== shopId)
-          .forEach((item) => {
-            batch.update(doc(db, "shops", item.id), { isMain: false, updatedAt: now });
-          });
+        mainShopsToClear.forEach((item) => {
+          batch.update(doc(db, "shops", item.id), { isMain: false, updatedAt: now });
+        });
       }
 
       const shopData = {

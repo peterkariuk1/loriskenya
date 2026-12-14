@@ -68,7 +68,7 @@ test("empty product lists produce no writes or batches", () => {
   assert.deepEqual(plan.batches, []);
 });
 
-test("splits 401 products into batches of at most 400 writes", () => {
+test("splits batches to remain below the Firestore rule access-call budget", () => {
   const products = Array.from({ length: 401 }, (_, index) => ({
     id: `p${index}`,
     name: `Product ${index}`,
@@ -76,9 +76,10 @@ test("splits 401 products into batches of at most 400 writes", () => {
   }));
   const plan = planShopStockInitialization({ products, shop });
 
-  assert.deepEqual(plan.batches.map((batch) => batch.writeCount), [400, 400, 2]);
-  assert.deepEqual(plan.batches.map((batch) => batch.products.length), [200, 200, 1]);
-  assert.ok(plan.batches.every((batch) => batch.writeCount <= 400));
+  assert.deepEqual(plan.batches.slice(0, 2).map((batch) => batch.products.length), [5, 5]);
+  assert.equal(plan.batches[plan.batches.length - 1].products.length, 1);
+  assert.ok(plan.batches.every((batch) => batch.writeCount <= 10));
+  assert.ok(plan.batches.every((batch) => batch.estimatedRuleAccessCalls <= 17));
   assert.equal(plan.writeCount, 802);
 });
 

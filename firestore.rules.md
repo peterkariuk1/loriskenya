@@ -1,200 +1,1045 @@
-# Firestore multi-shop rules and deployment runbook
+﻿# Firestore rules deployment and access audit
 
-## Status
+## Deployment status
 
-[`firestore.rules`](./firestore.rules) is the complete, local multi-shop candidate. It has not been published or validated with the Firestore emulator/compiler. This change adds the client-side stock initializer and transfer workflow, but the exact rules updates below still need to be applied to the candidate and then manually published. No Firestore data has been read or changed by this work.
+`firestore.rules` is the canonical candidate; the fenced ruleset below is generated directly from that file and is ready to paste into Firebase Console. It has not been published or compiled in an emulator. This work has not used Firebase CLI, connected to Firestore, or changed Firestore data.
 
-Do not publish this ruleset before the POS, stock adjustment, customer, transfer, and shop-scoped query changes are ready. The current UI does not yet write all of the linkage fields required below, and its unscoped queries will be rejected for shop-admin accounts. The immediate Checkpoint A test should cover role loading, shop management, and locked-tab behavior only; do not ring sales or change stock under these candidate rules.
+Do not publish until the access-audit findings marked **Denied** or **Not covered** are resolved or explicitly accepted. The strict rules intentionally do not make a legacy/unscoped operation work by granting wider access.
 
-## Collections and invariants
-
-| Collection | Access and invariant |
-|---|---|
-| `users/{uid}` | A user may create only their own customer profile without `shopId`; self-updates cannot change `role` or `shopId`. Only a super-admin can list users or assign another user as a shop admin/customer. |
-| `shops/{shopId}` | Super-admin manages documents. A shop admin may read only their active assigned shop. Shop updates and the matching `shop_directory` update must be atomic. |
-| `shop_directory/{shopId}` | Minimal `shopId`, `name`, and `active` fields. Super-admin or stock-edit permission can read it; only super-admin writes it. |
-| `products/{productId}` | Public reads. Product detail writes require `editProduct`; stock/availability writes must be linked to an authorized sale or adjustment. New products start at zero stock and `inStock: false`. |
-| `shop_stock/{shopId}__{productId}` | Stock quantity is shop-scoped and non-negative. Creates/updates must be linked to a POS order, adjustment movement, transfer, or super-admin migration. Documents are never deleted. Shop-admin list queries must include their own `shopId`; destination stock is fetched by exact document ID for a transfer. |
-| `stock_movements/{movementId}` | Append-only. Adjustment and transfer records are linked to their stock/product/transfer writes; a sale movement, when written, is checked against its order. Reads are shop-scoped for shop admins. The migration tool writes `initial_stock` movements with `shopName`. |
-| `stock_transfers/{transferId}` | Append-only record linking the active source and destination shops, product, before/after quantities, and two movement documents. Only super-admin or an `editStock` admin at the source shop can create a transfer. |
-| `orders/{orderId}` | Public guest order creation and signed-in non-POS order creation are retained. POS creation requires an active assigned shop and shop-stock linkage. POS sales reads are shop-scoped; web-order status handling requires the `orders` permission. |
-| `users/{uid}/orders/{orderId}` | Customer can manage their own nested orders. Admin status mirroring is restricted to the assigned shop and must match the root order. |
-| `pos_customers/{shopId}__{phone}` | Shop-scoped customer records; normalized Kenyan phone is the deterministic key, preventing duplicate phone records within a shop. |
-| `offers/{offerId}` | Public reads. Super-admin or shop admin with `offers` permission may write. Offers remain global, not shop-specific. |
-| `newsletter_emails/{emailNormalized}` | Validated create/update only; document ID must equal the normalized email. Only super-admin may read/delete subscriber records. |
-
-### Required linked-write fields
-
-- POS root order: `orderMethod: "pos"`, `shopId`, `shopName`, and `stockLines` map (`productId` to total quantity, including free items).
-- Product stock update: `stockOperationType` (`sale` or `adjustment`) and `stockOperationId`; stock totals and `inStock` must agree.
-- Shop-stock document: `shopId`, `productId`, `quantity`, `updatedAt`, `updatedBy`, `lastOperationType`, and `lastOperationId`.
-- Stock movement: shop/product identifiers, local and total before/after values, operation type/id, timestamp, and authenticated `createdBy`. Initial-stock movements additionally carry `shopName`.
-- Transfer record: source/destination shop IDs and names, product, quantity, before/after values, creator, and IDs for both movement records. All transfer writes must be in one Firestore transaction/batch.
-- Shop and directory writes: `shops/{shopId}` and its matching minimal `shop_directory/{shopId}` document must be committed together.
-
-The client must not be allowed to set role, shop assignment, shop permissions, or stock quantities without the linked write checks above. Rules validate each supplied sale stock write, but cannot iterate the order's product map to prove every listed item was decremented or that a movement was written for every product. A shop admin with a modified client can therefore create an incomplete POS order/ledger. The rules also do not make a browser-computed POS price, discount, tax, or payment receipt authoritative; without a trusted backend, completeness and price integrity remain client-trust risks.
-
-## Required rule updates for stock initialization and transfers
-
-`firestore.rules` is intentionally unchanged by this task. The current candidate must be updated before the new client actions can pass rules. Apply these exact edits to the corresponding helpers in the candidate, then publish the reviewed rules manually from the Firebase Console.
-
-### 1. Restrict shop-stock list queries
-
-In `match /shop_stock/{stockId}`, replace the current `canListStock()` helper. The current standalone `hasProductPermission("editStock")` branch lets a shop admin list every shop's stock, including through a crafted client query:
+## Complete ready-to-paste ruleset
 
 ```firestore
-function canListStock() {
-  return isSuperAdmin()
-    || (isShopAdmin()
-      && hasProductPermission("editStock")
-      && resource.data.shopId == currentShopId());
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function currentUserPath() {
+      return userPath(request.auth.uid);
+    }
+
+    function shopPath(shopId) {
+      return /databases/$(database)/documents/shops/$(shopId);
+    }
+
+    function shopDirectoryPath(shopId) {
+      return /databases/$(database)/documents/shop_directory/$(shopId);
+    }
+
+    function stockPath(shopId, productId) {
+      return /databases/$(database)/documents/shop_stock/$(shopId + "__" + productId);
+    }
+
+    function movementPath(movementId) {
+      return /databases/$(database)/documents/stock_movements/$(movementId);
+    }
+
+    function transferPath(transferId) {
+      return /databases/$(database)/documents/stock_transfers/$(transferId);
+    }
+
+    function orderPath(orderId) {
+      return /databases/$(database)/documents/orders/$(orderId);
+    }
+
+    function productPath(productId) {
+      return /databases/$(database)/documents/products/$(productId);
+    }
+
+    function isSuperAdmin() {
+      return signedIn()
+        && exists(currentUserPath())
+        && get(currentUserPath()).data.role == "super_admin";
+    }
+
+    function currentShopId() {
+      return get(currentUserPath()).data.shopId;
+    }
+
+    function isActiveShop(shopId) {
+      return shopId is string
+        && shopId.size() > 0
+        && exists(shopPath(shopId))
+        && get(shopPath(shopId)).data.active == true;
+    }
+
+    function isShopAdmin() {
+      return signedIn()
+        && exists(currentUserPath())
+        && get(currentUserPath()).data.role == "admin"
+        && get(currentUserPath()).data.shopId is string
+        && get(currentUserPath()).data.shopId.size() > 0
+        && isActiveShop(get(currentUserPath()).data.shopId);
+    }
+
+    function hasShopPermission(permission) {
+      return isShopAdmin()
+        && get(shopPath(currentShopId())).data.permissions.get(permission, false) == true;
+    }
+
+    function hasProductPermission(permission) {
+      return isShopAdmin()
+        && get(shopPath(currentShopId())).data.permissions.products.get(permission, false) == true;
+    }
+
+    function canEditStockFor(shopId) {
+      return isSuperAdmin()
+        || (isShopAdmin()
+          && currentShopId() == shopId
+          && hasProductPermission("editStock"));
+    }
+
+    function validPermissions(permissions) {
+      return permissions is map
+        && permissions.keys().hasOnly(["dashboard", "offers", "customers", "orders", "products"])
+        && permissions.keys().hasAll(["dashboard", "offers", "customers", "orders", "products"])
+        && permissions.dashboard is bool
+        && permissions.offers is bool
+        && permissions.customers is bool
+        && permissions.orders is bool
+        && permissions.products is map
+        && permissions.products.keys().hasOnly(["editStock", "editProduct"])
+        && permissions.products.keys().hasAll(["editStock", "editProduct"])
+        && permissions.products.editStock is bool
+        && permissions.products.editProduct is bool;
+    }
+
+    function validShopData(data) {
+      return data.keys().hasOnly([
+          "name", "active", "isMain", "permissions", "createdAt", "updatedAt"
+        ])
+        && data.keys().hasAll([
+          "name", "active", "isMain", "permissions", "createdAt", "updatedAt"
+        ])
+        && data.name is string
+        && data.name.size() > 0
+        && data.name.size() <= 100
+        && data.active is bool
+        && data.isMain is bool
+        && validPermissions(data.permissions)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function directoryMatchesAfter(shopId, name, active) {
+      return existsAfter(shopDirectoryPath(shopId))
+        && getAfter(shopDirectoryPath(shopId)).data.keys().hasOnly(["shopId", "name", "active"])
+        && getAfter(shopDirectoryPath(shopId)).data.keys().hasAll(["shopId", "name", "active"])
+        && getAfter(shopDirectoryPath(shopId)).data.shopId == shopId
+        && getAfter(shopDirectoryPath(shopId)).data.name == name
+        && getAfter(shopDirectoryPath(shopId)).data.active == active;
+    }
+
+    function validPosOrderForShop(orderData, shopId) {
+      return orderData.orderMethod == "pos"
+        && orderData.shopId == shopId
+        && orderData.shopName is string
+        && orderData.stockLines is map;
+    }
+
+    function posOrderAfterContains(orderId, shopId, productId, quantity) {
+      return orderId is string
+        && existsAfter(orderPath(orderId))
+        && validPosOrderForShop(getAfter(orderPath(orderId)).data, shopId)
+        && getAfter(orderPath(orderId)).data.stockLines.get(productId, 0) == quantity;
+    }
+
+    function adjustmentMovementAfterMatches(movementId, shopId, productId, beforeQty, afterQty) {
+      return movementId is string
+        && existsAfter(movementPath(movementId))
+        && getAfter(movementPath(movementId)).data.shopId == shopId
+        && getAfter(movementPath(movementId)).data.productId == productId
+        && getAfter(movementPath(movementId)).data.type in ["Restock/Add", "Remove/Correction"]
+        && getAfter(movementPath(movementId)).data.previousQty == beforeQty
+        && getAfter(movementPath(movementId)).data.newQty == afterQty
+        && getAfter(movementPath(movementId)).data.change == afterQty - beforeQty;
+    }
+
+    function initialStockMovementAfterMatches(movementId, shopId, productId, quantity) {
+      return movementId is string
+        && existsAfter(movementPath(movementId))
+        && getAfter(movementPath(movementId)).data.operationId == movementId
+        && getAfter(movementPath(movementId)).data.type == "initial_stock"
+        && getAfter(movementPath(movementId)).data.shopId == shopId
+        && getAfter(movementPath(movementId)).data.productId == productId
+        && getAfter(movementPath(movementId)).data.previousQty == 0
+        && getAfter(movementPath(movementId)).data.newQty == quantity
+        && getAfter(movementPath(movementId)).data.change == quantity;
+    }
+
+    function initialStockAfterMatches(movementId, shopId, productId, quantity) {
+      return initialStockMovementAfterMatches(movementId, shopId, productId, quantity)
+        && existsAfter(stockPath(shopId, productId))
+        && getAfter(stockPath(shopId, productId)).data.shopId == shopId
+        && getAfter(stockPath(shopId, productId)).data.productId == productId
+        && getAfter(stockPath(shopId, productId)).data.quantity == quantity
+        && getAfter(stockPath(shopId, productId)).data.lastOperationType == "migration"
+        && getAfter(stockPath(shopId, productId)).data.lastOperationId == movementId
+        && migrationProductTotalMatches(
+          productId, getAfter(movementPath(movementId)).data.productTotalBefore
+        )
+        && getAfter(movementPath(movementId)).data.productTotalAfter
+          == getAfter(movementPath(movementId)).data.productTotalBefore;
+    }
+
+    function migrationProductTotalMatches(productId, productTotal) {
+      return exists(productPath(productId))
+        && (
+          (get(productPath(productId)).data.get("stockQuantity", 0) is int
+            && get(productPath(productId)).data.get("stockQuantity", 0) == productTotal)
+          || (!(get(productPath(productId)).data.get("stockQuantity", 0) is int)
+            && productTotal == 0)
+        );
+    }
+
+    function transferAfterMatchesStock(transferId, shopId, productId, previousQty, nextQty, operationType) {
+      return transferId is string
+        && existsAfter(transferPath(transferId))
+        && getAfter(transferPath(transferId)).data.productId == productId
+        && getAfter(transferPath(transferId)).data.quantity > 0
+        && (
+          (operationType == "transfer_out"
+            && getAfter(transferPath(transferId)).data.fromShopId == shopId
+            && getAfter(transferPath(transferId)).data.fromBefore == previousQty
+            && getAfter(transferPath(transferId)).data.fromAfter == nextQty)
+          ||
+          (operationType == "transfer_in"
+            && getAfter(transferPath(transferId)).data.toShopId == shopId
+            && getAfter(transferPath(transferId)).data.toBefore == previousQty
+            && getAfter(transferPath(transferId)).data.toAfter == nextQty)
+        );
+    }
+
+    function validStockRecord(stockId, shopId, productId, previousQty) {
+      let data = request.resource.data;
+      return data.keys().hasOnly([
+          "shopId", "productId", "quantity", "updatedAt", "updatedBy",
+          "lastOperationType", "lastOperationId"
+        ])
+        && data.keys().hasAll([
+          "shopId", "productId", "quantity", "updatedAt", "updatedBy",
+          "lastOperationType", "lastOperationId"
+        ])
+        && data.shopId == shopId
+        && data.productId == productId
+        && stockId == shopId + "__" + productId
+        && data.quantity is number
+        && data.quantity >= 0
+        && data.updatedAt is timestamp
+        && data.updatedBy == request.auth.uid
+        && data.lastOperationType is string
+        && data.lastOperationId is string
+        && data.lastOperationId.size() > 0
+        && (
+          (data.lastOperationType == "sale"
+            && (isSuperAdmin() || (isShopAdmin() && currentShopId() == shopId))
+            && previousQty > data.quantity
+            && posOrderAfterContains(data.lastOperationId, shopId, productId, previousQty - data.quantity))
+          ||
+          (data.lastOperationType == "adjustment"
+            && canEditStockFor(shopId)
+            && adjustmentMovementAfterMatches(data.lastOperationId, shopId, productId, previousQty, data.quantity))
+          ||
+          (data.lastOperationType in ["transfer_out", "transfer_in"]
+            && (isSuperAdmin() || (isShopAdmin() && hasProductPermission("editStock")))
+            && transferAfterMatchesStock(
+              data.lastOperationId, shopId, productId, previousQty, data.quantity, data.lastOperationType
+            ))
+          ||
+          (data.lastOperationType == "migration"
+            && isSuperAdmin()
+            && get(shopPath(shopId)).data.isMain == true
+            && previousQty == 0
+            && initialStockMovementAfterMatches(data.lastOperationId, shopId, productId, data.quantity))
+        );
+    }
+
+    function validProductSaleUpdate(productId) {
+      let orderId = request.resource.data.stockOperationId;
+      let oldTotal = resource.data.stockQuantity;
+      let newTotal = request.resource.data.stockQuantity;
+      return request.resource.data.stockOperationType == "sale"
+        && (isSuperAdmin() || isShopAdmin())
+        && orderId is string
+        && existsAfter(orderPath(orderId))
+        && getAfter(orderPath(orderId)).data.orderMethod == "pos"
+        && getAfter(orderPath(orderId)).data.stockLines is map
+        && getAfter(orderPath(orderId)).data.stockLines.get(productId, 0) > 0
+        && newTotal == oldTotal - getAfter(orderPath(orderId)).data.stockLines.get(productId, 0)
+        && isActiveShop(getAfter(orderPath(orderId)).data.shopId)
+        && (isSuperAdmin() || getAfter(orderPath(orderId)).data.shopId == currentShopId());
+    }
+
+    function validProductAdjustmentUpdate(productId) {
+      let movementId = request.resource.data.stockOperationId;
+      let movementPathValue = movementPath(movementId);
+      return request.resource.data.stockOperationType == "adjustment"
+        && (isSuperAdmin() || hasProductPermission("editStock"))
+        && existsAfter(movementPathValue)
+        && getAfter(movementPathValue).data.productId == productId
+        && getAfter(movementPathValue).data.shopId is string
+        && getAfter(movementPathValue).data.type in ["Restock/Add", "Remove/Correction"]
+        && getAfter(movementPathValue).data.productTotalBefore == resource.data.stockQuantity
+        && getAfter(movementPathValue).data.productTotalAfter == request.resource.data.stockQuantity
+        && getAfter(movementPathValue).data.change
+          == request.resource.data.stockQuantity - resource.data.stockQuantity
+        && (isSuperAdmin() || getAfter(movementPathValue).data.shopId == currentShopId());
+    }
+
+    function validNewProductData(data) {
+      return data.stockQuantity is number
+        && data.stockQuantity == 0
+        && data.inStock == false;
+    }
+
+    function validProductStockUpdate(productId) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "stockQuantity", "inStock", "updatedAt", "stockOperationType", "stockOperationId"
+        ])
+        && request.resource.data.stockQuantity is number
+        && request.resource.data.stockQuantity >= 0
+        && request.resource.data.inStock is bool
+        && request.resource.data.inStock == (request.resource.data.stockQuantity > 0)
+        && request.resource.data.updatedAt is timestamp
+        && request.resource.data.stockOperationId is string
+        && (
+          validProductSaleUpdate(productId)
+          || validProductAdjustmentUpdate(productId)
+        );
+    }
+
+    function validStockMovementData(movement) {
+      return movement.keys().hasOnly([
+          "shopId", "productId", "productName", "change", "previousQty", "newQty",
+          "productTotalBefore", "productTotalAfter", "type", "note", "createdBy",
+          "createdAt", "operationId", "shopName"
+        ])
+        && movement.keys().hasAll([
+          "shopId", "productId", "productName", "change", "previousQty", "newQty",
+          "productTotalBefore", "productTotalAfter", "type", "note", "createdBy",
+          "createdAt", "operationId"
+        ])
+        && movement.shopId is string
+        && movement.productId is string
+        && movement.productName is string
+        && movement.change is number
+        && movement.previousQty is number
+        && movement.previousQty >= 0
+        && movement.newQty is number
+        && movement.newQty >= 0
+        && movement.change == movement.newQty - movement.previousQty
+        && movement.productTotalBefore is number
+        && movement.productTotalBefore >= 0
+        && movement.productTotalAfter is number
+        && movement.productTotalAfter >= 0
+        && movement.type in [
+          "Restock/Add", "Remove/Correction", "sale", "transfer_out", "transfer_in", "initial_stock"
+        ]
+        && (!("shopName" in movement) || movement.shopName is string)
+        && movement.note is string
+        && movement.note.size() <= 500
+        && movement.createdBy == request.auth.uid
+        && movement.createdAt is timestamp
+        && movement.operationId is string
+        && movement.operationId.size() > 0;
+    }
+
+    function movementMatchesTransfer(movement, transferId, movementType, shopId, previousQty, nextQty) {
+      return existsAfter(transferPath(transferId))
+        && movement.operationId == transferId
+        && movement.type == movementType
+        && movement.shopId == shopId
+        && movement.productId == getAfter(transferPath(transferId)).data.productId
+        && movement.previousQty == previousQty
+        && movement.newQty == nextQty
+        && movement.change == nextQty - previousQty
+        && movement.productTotalBefore == movement.productTotalAfter;
+    }
+
+    function validMovementCreate(movementId, movement) {
+      return validStockMovementData(movement)
+        && isActiveShop(movement.shopId)
+        && (
+          (movement.type in ["Restock/Add", "Remove/Correction"]
+            && movement.operationId == movementId
+            && canEditStockFor(movement.shopId)
+            && adjustmentMovementAfterMatches(
+              movementId, movement.shopId, movement.productId, movement.previousQty, movement.newQty
+            ))
+            && existsAfter(productPath(movement.productId))
+            && getAfter(productPath(movement.productId)).data.stockQuantity == movement.productTotalAfter
+            && getAfter(productPath(movement.productId)).data.stockOperationType == "adjustment"
+            && getAfter(productPath(movement.productId)).data.stockOperationId == movementId
+            && get(productPath(movement.productId)).data.stockQuantity == movement.productTotalBefore
+          ||
+          (movement.type == "sale"
+            && posOrderAfterContains(
+              movement.operationId, movement.shopId, movement.productId, -movement.change
+            )
+            && movement.change < 0
+            && movement.productTotalAfter
+              == movement.productTotalBefore + movement.change
+            && (isSuperAdmin() || (isShopAdmin() && currentShopId() == movement.shopId)))
+          ||
+          (movement.type == "transfer_out"
+            && movementMatchesTransfer(
+              movement, movement.operationId, "transfer_out", movement.shopId,
+              movement.previousQty, movement.newQty
+            )
+            && (isSuperAdmin() || (isShopAdmin()
+              && currentShopId() == getAfter(transferPath(movement.operationId)).data.fromShopId
+              && hasProductPermission("editStock"))))
+          ||
+          (movement.type == "transfer_in"
+            && movementMatchesTransfer(
+              movement, movement.operationId, "transfer_in", movement.shopId,
+              movement.previousQty, movement.newQty
+            )
+            && (isSuperAdmin() || (isShopAdmin()
+              && currentShopId() == getAfter(transferPath(movement.operationId)).data.fromShopId
+              && hasProductPermission("editStock"))))
+          ||
+          (movement.type == "initial_stock"
+            && movement.operationId == movementId
+            && isSuperAdmin()
+            && get(shopPath(movement.shopId)).data.isMain == true
+            && movement.previousQty == 0
+            && movement.productTotalBefore == movement.productTotalAfter
+            && migrationProductTotalMatches(movement.productId, movement.productTotalBefore)
+            && initialStockAfterMatches(
+              movementId, movement.shopId, movement.productId, movement.newQty
+            ))
+        );
+    }
+
+    function currentStockQuantity(shopId, productId) {
+      return exists(stockPath(shopId, productId))
+        ? get(stockPath(shopId, productId)).data.quantity
+        : 0;
+    }
+
+    function validTransferRecord(transferId, transfer) {
+      return transfer.keys().hasOnly([
+          "productId", "productName", "fromShopId", "fromShopName", "toShopId",
+          "toShopName", "quantity", "note", "createdBy", "createdByName", "createdAt",
+          "fromBefore", "fromAfter", "toBefore", "toAfter", "fromMovementId", "toMovementId"
+        ])
+        && transfer.keys().hasAll([
+          "productId", "productName", "fromShopId", "fromShopName", "toShopId",
+          "toShopName", "quantity", "note", "createdBy", "createdByName", "createdAt",
+          "fromBefore", "fromAfter", "toBefore", "toAfter", "fromMovementId", "toMovementId"
+        ])
+        && transfer.productId is string
+        && transfer.productName is string
+        && transfer.fromShopId is string
+        && transfer.fromShopName is string
+        && transfer.toShopId is string
+        && transfer.toShopName is string
+        && transfer.fromShopId != transfer.toShopId
+        && isActiveShop(transfer.fromShopId)
+        && isActiveShop(transfer.toShopId)
+        && exists(productPath(transfer.productId))
+        && get(productPath(transfer.productId)).data.name == transfer.productName
+        && get(shopPath(transfer.fromShopId)).data.name == transfer.fromShopName
+        && get(shopPath(transfer.toShopId)).data.name == transfer.toShopName
+        && transfer.quantity is int
+        && transfer.quantity > 0
+        && transfer.note is string
+        && transfer.note.size() <= 500
+        && transfer.createdBy == request.auth.uid
+        && transfer.createdByName is string
+        && transfer.createdAt is timestamp
+        && transfer.fromBefore is int
+        && transfer.fromBefore >= transfer.quantity
+        && transfer.fromAfter is int
+        && transfer.fromAfter == transfer.fromBefore - transfer.quantity
+        && transfer.toBefore is int
+        && transfer.toBefore >= 0
+        && transfer.toAfter is int
+        && transfer.toAfter == transfer.toBefore + transfer.quantity
+        && transfer.fromMovementId is string
+        && transfer.toMovementId is string
+        && transfer.fromMovementId != transfer.toMovementId
+        && (
+          isSuperAdmin()
+          || (isShopAdmin()
+            && currentShopId() == transfer.fromShopId
+            && hasProductPermission("editStock"))
+        )
+        && exists(stockPath(transfer.fromShopId, transfer.productId))
+        && get(stockPath(transfer.fromShopId, transfer.productId)).data.quantity == transfer.fromBefore
+        && currentStockQuantity(transfer.toShopId, transfer.productId) == transfer.toBefore
+        && existsAfter(stockPath(transfer.fromShopId, transfer.productId))
+        && getAfter(stockPath(transfer.fromShopId, transfer.productId)).data.quantity == transfer.fromAfter
+        && existsAfter(stockPath(transfer.toShopId, transfer.productId))
+        && getAfter(stockPath(transfer.toShopId, transfer.productId)).data.quantity == transfer.toAfter
+        && existsAfter(movementPath(transfer.fromMovementId))
+        && getAfter(movementPath(transfer.fromMovementId)).data.operationId == transferId
+        && getAfter(movementPath(transfer.fromMovementId)).data.type == "transfer_out"
+        && getAfter(movementPath(transfer.fromMovementId)).data.shopId == transfer.fromShopId
+        && getAfter(movementPath(transfer.fromMovementId)).data.productId == transfer.productId
+        && getAfter(movementPath(transfer.fromMovementId)).data.previousQty == transfer.fromBefore
+        && getAfter(movementPath(transfer.fromMovementId)).data.newQty == transfer.fromAfter
+        && getAfter(movementPath(transfer.fromMovementId)).data.change == 0 - transfer.quantity
+        && existsAfter(movementPath(transfer.toMovementId))
+        && getAfter(movementPath(transfer.toMovementId)).data.operationId == transferId
+        && getAfter(movementPath(transfer.toMovementId)).data.type == "transfer_in"
+        && getAfter(movementPath(transfer.toMovementId)).data.shopId == transfer.toShopId
+        && getAfter(movementPath(transfer.toMovementId)).data.productId == transfer.productId
+        && getAfter(movementPath(transfer.toMovementId)).data.previousQty == transfer.toBefore
+        && getAfter(movementPath(transfer.toMovementId)).data.newQty == transfer.toAfter
+        && getAfter(movementPath(transfer.toMovementId)).data.change == transfer.quantity;
+    }
+
+    function allowedWebStatusTransition(previousStatus, nextStatus) {
+      return previousStatus != nextStatus
+        && nextStatus in ["confirmed", "processing", "shipped", "delivered", "cancelled"]
+        && (
+          (previousStatus == "pending"
+            && nextStatus in ["confirmed", "processing", "shipped", "delivered", "cancelled"])
+          || (previousStatus == "confirmed"
+            && nextStatus in ["processing", "shipped", "delivered", "cancelled"])
+          || (previousStatus == "processing"
+            && nextStatus in ["shipped", "delivered", "cancelled"])
+          || (previousStatus == "shipped"
+            && nextStatus in ["delivered", "cancelled"])
+        );
+    }
+
+    function validShopWebOrderUpdate() {
+      return isShopAdmin()
+        && hasShopPermission("orders")
+        && resource.data.get("orderMethod", "website") != "pos"
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "status", "updatedAt", "handledByShopId", "handledByShopName", "handledByUid"
+        ])
+        && allowedWebStatusTransition(
+          resource.data.get("status", "pending"),
+          request.resource.data.get("status", "")
+        )
+        && (
+          !("handledByShopId" in resource.data)
+          || resource.data.handledByShopId == currentShopId()
+        )
+        && request.resource.data.handledByShopId == currentShopId()
+        && request.resource.data.handledByShopName
+          == get(shopPath(currentShopId())).data.name
+        && request.resource.data.handledByUid == request.auth.uid
+        && request.resource.data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if (signedIn() && request.auth.uid == userId) || isSuperAdmin();
+      allow list: if isSuperAdmin();
+
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly([
+          "firstName", "lastName", "email", "phone", "uid", "role", "createdAt", "updatedAt"
+        ])
+        && request.resource.data.keys().hasAll([
+          "firstName", "lastName", "email", "phone", "uid", "role", "createdAt", "updatedAt"
+        ])
+        && request.resource.data.role == "customer"
+        && request.resource.data.uid == userId
+        && request.resource.data.firstName is string
+        && request.resource.data.lastName is string
+        && request.resource.data.email is string
+        && request.resource.data.phone is string
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.updatedAt is timestamp;
+
+      allow update: if (
+          signedIn()
+          && request.auth.uid == userId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            "firstName", "lastName", "phone", "updatedAt"
+          ])
+          && request.resource.data.firstName is string
+          && request.resource.data.lastName is string
+          && request.resource.data.phone is string
+          && request.resource.data.updatedAt is timestamp
+        )
+        || (
+          isSuperAdmin()
+          && request.auth.uid != userId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["role", "shopId"])
+          && request.resource.data.role in ["admin", "customer"]
+          && (
+            (request.resource.data.role == "customer"
+              && !("shopId" in request.resource.data))
+            || (request.resource.data.role == "admin"
+              && request.resource.data.shopId is string
+              && isActiveShop(request.resource.data.shopId))
+          )
+        );
+
+      allow delete: if false;
+
+      match /orders/{orderId} {
+        allow get, list: if (signedIn() && request.auth.uid == userId) || isSuperAdmin();
+        allow create: if signedIn() && request.auth.uid == userId;
+        allow update: if (signedIn() && request.auth.uid == userId)
+          || isSuperAdmin()
+          || (
+            hasShopPermission("orders")
+            && get(orderPath(orderId)).data.handledByShopId == currentShopId()
+            && get(orderPath(orderId)).data.userId == userId
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status", "updatedAt"])
+            && request.resource.data.status == get(orderPath(orderId)).data.status
+          );
+        allow delete: if (signedIn() && request.auth.uid == userId) || isSuperAdmin();
+      }
+    }
+
+    match /shops/{shopId} {
+      allow get: if isSuperAdmin()
+        || (isShopAdmin() && currentShopId() == shopId);
+      allow list: if isSuperAdmin();
+      allow create, update: if isSuperAdmin()
+        && validShopData(request.resource.data)
+        && directoryMatchesAfter(shopId, request.resource.data.name, request.resource.data.active);
+      allow delete: if false;
+    }
+
+    match /shop_directory/{shopId} {
+      allow get, list: if isSuperAdmin() || hasProductPermission("editStock");
+      allow create, update: if isSuperAdmin()
+        && request.resource.data.keys().hasOnly(["shopId", "name", "active"])
+        && request.resource.data.keys().hasAll(["shopId", "name", "active"])
+        && request.resource.data.shopId == shopId
+        && request.resource.data.name is string
+        && request.resource.data.active is bool
+        && existsAfter(shopPath(shopId))
+        && getAfter(shopPath(shopId)).data.name == request.resource.data.name
+        && getAfter(shopPath(shopId)).data.active == request.resource.data.active;
+      allow delete: if false;
+    }
+
+    match /products/{productId} {
+      allow get, list: if true;
+
+      allow create: if (isSuperAdmin()
+        && validNewProductData(request.resource.data))
+        || (
+          hasProductPermission("editProduct")
+          && validNewProductData(request.resource.data)
+          && request.resource.data.keys().hasOnly([
+            "name", "quantities", "price", "description", "isBestSeller", "gender",
+            "category", "image", "fileName", "createdAt", "vec", "vecVersion",
+            "vecUpdatedAt", "stockQuantity", "inStock"
+          ])
+        );
+
+      allow update: if (isSuperAdmin()
+        && request.resource.data.stockQuantity is number
+        && request.resource.data.stockQuantity >= 0
+        && request.resource.data.inStock is bool
+        && request.resource.data.inStock == (request.resource.data.stockQuantity > 0))
+        || (
+          hasProductPermission("editProduct")
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            "name", "quantities", "price", "description", "isBestSeller", "gender",
+            "category", "image", "fileName", "vec", "vecVersion", "vecUpdatedAt", "updatedAt"
+          ])
+        )
+        || (
+          (isSuperAdmin() || isShopAdmin())
+          && validProductStockUpdate(productId)
+        );
+
+      allow delete: if isSuperAdmin();
+    }
+
+    match /orders/{orderId} {
+      allow create: if signedIn()
+        && request.resource.data.get("userId", "") == request.auth.uid
+        && (!("orderMethod" in request.resource.data) || request.resource.data.orderMethod != "pos");
+      allow create: if request.resource.data.get("userId", "") == "guest"
+        && request.resource.data.get("orderMethod", "") != "pos";
+      allow create: if validPosOrderForShop(
+          request.resource.data,
+          request.resource.data.shopId
+        )
+        && isActiveShop(request.resource.data.shopId)
+        && (isSuperAdmin()
+          || (isShopAdmin() && request.resource.data.shopId == currentShopId()));
+
+      allow get: if isSuperAdmin()
+        || (signedIn() && resource.data.get("userId", "") == request.auth.uid)
+        || (
+          isShopAdmin()
+          && resource.data.get("orderMethod", "") == "pos"
+          && resource.data.shopId == currentShopId()
+        )
+        || (
+          hasShopPermission("orders")
+          && resource.data.get("orderMethod", "website") != "pos"
+          && resource.data.handledByShopId == currentShopId()
+        );
+      allow list: if isSuperAdmin()
+        || (signedIn() && resource.data.get("userId", "") == request.auth.uid)
+        || (
+          isShopAdmin()
+          && resource.data.get("orderMethod", "") == "pos"
+          && resource.data.shopId == currentShopId()
+        )
+        || (
+          hasShopPermission("orders")
+          && resource.data.get("orderMethod", "website") != "pos"
+          && resource.data.handledByShopId == currentShopId()
+        );
+
+      allow update: if isSuperAdmin()
+        || (
+          isShopAdmin()
+          && resource.data.get("orderMethod", "") == "pos"
+          && resource.data.shopId == currentShopId()
+          && request.resource.data.shopId == currentShopId()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["reviewLinkIncluded"])
+          && request.resource.data.reviewLinkIncluded == true
+        )
+        || validShopWebOrderUpdate();
+      allow delete: if isSuperAdmin();
+    }
+
+    match /pos_customers/{customerId} {
+      function validCustomerData(data, shopId) {
+        return data.keys().hasOnly([
+            "shopId", "shopName", "name", "phone", "notes", "createdBy", "createdAt", "updatedAt"
+          ])
+          && data.keys().hasAll([
+            "shopId", "shopName", "name", "phone", "createdBy", "createdAt", "updatedAt"
+          ])
+          && data.shopId == shopId
+          && isActiveShop(shopId)
+          && data.shopName is string
+          && data.shopName == get(shopPath(shopId)).data.name
+          && data.name is string
+          && data.name.size() > 0
+          && data.name.size() <= 120
+          && data.phone is string
+          && data.phone.matches("^0[17][0-9]{8}$")
+          && customerId == shopId + "__" + data.phone
+          && (!("notes" in data) || (data.notes is string && data.notes.size() <= 500))
+          && data.createdBy is string
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get, list: if isSuperAdmin()
+        || (isShopAdmin() && resource.data.shopId == currentShopId());
+      allow create: if (
+          isSuperAdmin()
+          || (isShopAdmin() && request.resource.data.shopId == currentShopId())
+        )
+        && validCustomerData(request.resource.data, request.resource.data.shopId)
+        && request.resource.data.createdBy == request.auth.uid;
+      allow update: if (
+          isSuperAdmin()
+          || (isShopAdmin() && resource.data.shopId == currentShopId())
+        )
+        && request.resource.data.shopId == resource.data.shopId
+        && request.resource.data.phone == resource.data.phone
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["name", "notes", "updatedAt"])
+        && validCustomerData(request.resource.data, resource.data.shopId);
+      allow delete: if false;
+    }
+
+    match /shop_stock/{stockId} {
+      function canReadStock() {
+        return isSuperAdmin()
+          || (isShopAdmin() && hasProductPermission("editStock"));
+      }
+
+      function canListStock() {
+        return isSuperAdmin()
+          || (isShopAdmin()
+            && hasProductPermission("editStock")
+            && resource.data.shopId == currentShopId());
+      }
+
+      function validStockOperation(shopId, productId, previousQty) {
+        let data = request.resource.data;
+        return (
+            data.lastOperationType == "sale"
+            && (isSuperAdmin() || (isShopAdmin() && currentShopId() == shopId))
+            && previousQty > data.quantity
+            && posOrderAfterContains(
+              data.lastOperationId, shopId, productId, previousQty - data.quantity
+            )
+          )
+          || (
+            data.lastOperationType == "adjustment"
+            && canEditStockFor(shopId)
+            && adjustmentMovementAfterMatches(
+              data.lastOperationId, shopId, productId, previousQty, data.quantity
+            )
+          )
+          || (
+            data.lastOperationType in ["transfer_out", "transfer_in"]
+            && (isSuperAdmin() || (isShopAdmin() && hasProductPermission("editStock")))
+            && transferAfterMatchesStock(
+              data.lastOperationId, shopId, productId, previousQty, data.quantity, data.lastOperationType
+            )
+          )
+          || (
+            data.lastOperationType == "migration"
+            && isSuperAdmin()
+            && previousQty == 0
+            && get(shopPath(data.shopId)).data.isMain == true
+            && initialStockMovementAfterMatches(
+              data.lastOperationId, data.shopId, data.productId, data.quantity
+            )
+          );
+      }
+
+      allow get: if canReadStock();
+      allow list: if canListStock();
+      allow create: if request.resource.data.shopId is string
+        && request.resource.data.productId is string
+        && validStockRecord(stockId, request.resource.data.shopId, request.resource.data.productId, 0)
+        && isActiveShop(request.resource.data.shopId)
+        && validStockOperation(request.resource.data.shopId, request.resource.data.productId, 0);
+      allow update: if resource.data.shopId is string
+        && resource.data.productId is string
+        && request.resource.data.shopId == resource.data.shopId
+        && request.resource.data.productId == resource.data.productId
+        && validStockRecord(stockId, resource.data.shopId, resource.data.productId, resource.data.quantity)
+        && isActiveShop(resource.data.shopId)
+        && validStockOperation(
+          resource.data.shopId, resource.data.productId, resource.data.quantity
+        );
+      allow delete: if false;
+    }
+
+    match /stock_movements/{movementId} {
+      allow get, list: if isSuperAdmin()
+        || (
+          isShopAdmin()
+          && resource.data.shopId == currentShopId()
+          && (hasProductPermission("editStock") || hasShopPermission("dashboard"))
+        );
+      allow create: if validMovementCreate(movementId, request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /stock_transfers/{transferId} {
+      allow get, list: if isSuperAdmin()
+        || (
+          isShopAdmin()
+          && hasProductPermission("editStock")
+          && (resource.data.fromShopId == currentShopId()
+            || resource.data.toShopId == currentShopId())
+        );
+      allow create: if validTransferRecord(transferId, request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /offers/{offerId} {
+      allow read: if true;
+      allow create, update, delete: if isSuperAdmin() || hasShopPermission("offers");
+    }
+
+    match /newsletter_emails/{emailId} {
+      allow create, update: if request.resource.data.keys().hasOnly([
+          "email", "emailNormalized", "subscribedAt", "source", "status"
+        ])
+        && request.resource.data.email is string
+        && request.resource.data.emailNormalized is string
+        && request.resource.data.subscribedAt is timestamp
+        && request.resource.data.source is string
+        && request.resource.data.status == "subscribed"
+        && request.resource.data.email.size() <= 254
+        && request.resource.data.emailNormalized.size() <= 254
+        && request.resource.data.email.matches(".+@.+\\..+")
+        && request.resource.data.emailNormalized.matches(".+@.+\\..+")
+        && emailId == request.resource.data.emailNormalized;
+      allow read, delete: if isSuperAdmin();
+    }
+  }
 }
 ```
 
-Keep the current `canReadStock()` behavior for exact document gets: a shop admin with `editStock` must be able to read the selected destination product record while a transfer transaction calculates its before/after values. The client requests only the selected product's source and destination documents; it never lists another shop's collection. Firestore rules cannot distinguish a destination-stock `get` made for a transfer from an arbitrary exact-document `get`, so an `editStock` shop admin who knows a document ID can still read that individual destination record under this helper. The list restriction prevents enumerating other shops' stock.
+## Rule changes and security findings
 
-### 2. Permit the initializer's movement shape
+- The initializer's stock batch was rejected because `validStockMovementData` did not allow `type: "initial_stock"` or its `shopName` field, and `validMovementCreate` had no initialization branch.
+- The initialization branch now requires a super-admin, an active `isMain` shop, an unchanged product total (invalid/missing totals are treated as zero), and a matching stock/movement pair in the same commit. A migration stock write without its movement is denied, and a movement without its stock record is denied.
+- `shop_stock` list access is restricted to super-admins or a shop admin with `products.editStock` and a `where("shopId", "==", assignedShopId)` constraint. Exact-document stock reads remain available to an edit-stock shop admin because the transfer transaction must read destination stock. Firestore rules cannot distinguish that transaction read from a direct get to a known foreign-shop stock ID; this is a residual read exposure. Do not list or export another shop's stock using that exception.
+- Transfer quantity and before/after fields must be integers; fractional transfers are denied.
+- User self-creation is restricted to a customer-profile shape and self-updates to profile fields only. Only a super-admin can assign another user's `role`/`shopId`; self-promotion, self-shop assignment, role escalation to `super_admin`, and user deletion are denied.
+- Signed-in order creation is tied to `request.auth.uid`; guests can create only guest non-POS orders. Shop-admin web-order reads are scoped to orders assigned to their shop. POS order/stock changes require the linked multi-shop shape.
+- `pos_customers` is the intended shop-scoped POS customer collection. Existing POS/customer UI paths still write or query `users`; those requests are denied by design and must be migrated before those flows can be considered working.
+- Rules cannot make browser-computed prices, discounts, or stock/order workflows authoritative. Without a trusted server, a malicious authorized client can still attempt incomplete but individually valid client-side business operations. The rule linkage checks enforce collection boundaries and record consistency, not a trusted checkout/POS backend.
 
-In `validStockMovementData(movement)`:
+### Safe role assignment
 
-- Add `"shopName"` to the `keys().hasOnly([...])` list, but **not** to the required `keys().hasAll([...])` list. It is optional for existing movement types and supplied by `initial_stock`.
-- Add this type check after the existing required-field checks:
+1. Assign the first `super_admin` role once in the Firebase Console to a trusted account. No client-side flow can assign `super_admin`.
+2. Registration creates only `role: "customer"` with no `shopId`.
+3. Use the super-admin Shops UI to assign `role: "admin"` and an active `shopId`; removal sets `role: "customer"` and removes `shopId`.
+4. Do not share Console access. No custom claims, Admin SDK, or Cloud Functions are used; each authorization reads the signed-in user's `users/{uid}` profile, and shop admins also read their assigned `shops/{shopId}` permissions.
+5. Missing profiles, inactive/missing shops, unknown roles, and absent permissions deny staff access.
 
-```firestore
-&& (!("shopName" in movement) || movement.shopName is string)
-```
+### Role definitions, assignments, and checks
 
-- Add `"initial_stock"` to the allowed `movement.type` list.
-
-In `validMovementCreate(movementId, movement)`, add the following alternative to its existing parenthesized type branches:
-
-```firestore
-||
-(movement.type == "initial_stock"
-  && movement.operationId == movementId
-  && isSuperAdmin()
-  && get(shopPath(movement.shopId)).data.isMain == true
-  && movement.previousQty == 0
-  && movement.productTotalBefore == movement.productTotalAfter
-  && movement.productTotalBefore == movement.newQty)
-```
-
-The existing outer `validStockMovementData(movement)` and `isActiveShop(movement.shopId)` checks still apply. The branch is super-admin-only and preserves unchanged global product totals. The initializer pairs each stock document's `lastOperationId` with the movement ID and writes both records in the same batch. To keep batches of up to 400 writes within Firestore's 20-call batch rule-access ceiling, the rules do not perform one `getAfter()` of a distinct stock document for every movement. Therefore they do not prove that each `initial_stock` movement has a matching stock document; the super-admin-only tool and post-run verification are compensating controls. Confirm paired IDs and totals during the manual verification below.
-
-The existing `shop_stock` migration branch already restricts migration stock creation to a super admin, an active main shop, and a zero previous quantity. It also requires the stock record's standard metadata fields. No `shop_stock` helper addition is needed for initialization.
-
-### 3. Require integral transfer quantities
-
-In `validTransferRecord(transferId, transfer)`, replace the existing `transfer.quantity is number` check with:
-
-```firestore
-&& transfer.quantity is int
-```
-
-Also change the existing type checks for `fromBefore`, `fromAfter`, `toBefore`, and `toAfter` from `is number` to `is int`. Keep their existing arithmetic and bounds checks. This makes the rules enforce the UI's whole-number transfer invariant even for a modified client. The transfer UI creates exactly five documents in one transaction: source and destination `shop_stock`, one `stock_transfers` record, and the two linked `stock_movements`.
-
-### Current candidate-rules mismatches found
-
-| Candidate rule | Current behavior | Required change |
+| Role/permission | Defined or assigned | Checked |
 |---|---|---|
-| `shop_stock/{stockId}.canListStock()` | An `editStock` shop admin passes the standalone permission branch and can list cross-shop stock. | Use the shop-scoped replacement above. |
-| `validStockMovementData()` | Rejects the `initial_stock` type and rejects the initializer's extra `shopName` key. | Apply movement-schema additions above. |
-| `validMovementCreate()` | Has no initialization-only movement branch. | Add the super-admin/main-shop branch above. |
-| `validTransferRecord()` | Allows positive fractional quantities because `quantity is number`. | Require integer transfer and before/after values above. |
+| `customer` | `src/pages/Register.jsx` creates new accounts with `role:"customer"`; Shops removes shop-admin access by restoring this role | User rules allow only customer self-create; admin access resolver denies customer pages |
+| `admin` (shop admin) | Super-admin assigns `role:"admin"` plus `shopId` in `src/components/Shops.jsx` | `src/utils/adminAccess.js` checks role and assigned active shop; rules check both profile and `shops/{shopId}` permissions |
+| `super_admin` | One-time trusted manual Console assignment; never assignable in client code | `isSuperAdmin` in the client and Firestore rules check `users/{uid}.role` |
+| Page permissions: `dashboard`, `offers`, `customers`, `orders` | Stored under each shop's `permissions` map by the Shops UI | `canAccessPage` in `src/utils/adminAccess.js` and `hasShopPermission` in rules |
+| Product permissions: `editStock`, `editProduct` | Stored under `shops/{shopId}.permissions.products` by the Shops UI | Product UI/resolver and rules `hasProductPermission`; stock actions require `editStock`, product edits require `editProduct` |
+| `source:"internal-client"` | POS/customer UI metadata, not an authorization role | No Firestore rule grants privilege based on this field |
 
-Do not edit `firestore.rules` from this task; `firestore.rules.md` remains the user-reviewed source for Console publication.
+No hard-coded admin email or UID was found. The only persisted role values are `customer`, `admin`, and `super_admin`; Firebase auth identity alone grants no staff access.
 
-## Role bootstrap and assignment
+## Firestore access audit
 
-1. Keep the existing `super_admin` identity out of self-service flows. Assign the first super-admin through a trusted one-time Console edit of that user's `users/{uid}.role`; do not provide a UI path that promotes an account to super-admin.
-2. New registrations remain `role: "customer"` and cannot write `shopId`.
-3. Use the super-admin Shops UI to assign `role: "admin"` plus an active `shopId`, or remove access by setting `role: "customer"` and deleting `shopId`.
-4. The rules prevent a user from changing their own role/shop assignment and prevent a super-admin from changing their own assignment through the Shops UI. Keep super-admin recovery details and restrict Console access.
-5. Before deployment, migrate existing admin accounts to an active shop and existing stock into the designated main shop. Create shop-stock documents with `lastOperationType: "migration"` and a unique operation ID; do not overwrite/delete the legacy product totals during the stock cutover.
+The table accounts for every Firestore SDK call site found under `src/` and `scripts/`. Entries with several line numbers group repeated calls only when their paths/constraints and authorization are the same. A rule can permit a document operation while denying a collection query whose constraints do not prove the rule predicate.
 
-The UI clears a prior `isMain` flag when saving another main shop, but the rules do not enforce uniqueness of `isMain`; verify exactly one active main shop during migration and before publishing. If concurrent super-admin edits become likely, use a singleton configuration document in a follow-up schema change rather than relying on client-side clearing.
+| File and line | Collection/path | Operation and exact constraints/payload | Actor | Current candidate rules |
+|---|---|---|---|---|
+| `src/data/productStore.js:9` | `products` | `getDocs(query(orderBy("createdAt","desc"), limit(1000)))` | Guest/customer/staff | Allowed, public read |
+| `src/data/offerStore.js:38`; `scripts/prerender.js:58` | `offers` | `getDocs(query(where("endAt",">",Timestamp.now())))` | Public storefront/prerender | Allowed, public read |
+| `src/data/offerAdmin.js:23-52`; `src/components/AdminOffers.jsx:50,80,149` | `offers/{id}` | Create/set, update, delete; banner lookup `where("showInBanner","==",true)`; transaction rereads banner docs and updates the banner field | Super-admin or shop admin with `offers` | Allowed by rules for writes; public query/read allowed |
+| `src/utils/reviewLink.js:10-19` | `orders/{id}` | Query `customerPhone == sale.customerPhone`, `orderMethod == "pos"`, `reviewLinkIncluded == true`, `limit(REVIEW_LINK_MAX_PER_CLIENT)`; update `reviewLinkIncluded: true` | POS actor | Denied for shop admins: query lacks required `shopId`; update also needs a POS order scoped to the assigned shop. Super-admin path is allowed |
+| `src/components/UpdateProducts.jsx:125-129,167,232-233` | `shop_stock`, `shops`, `products` | Print: super-admin all-stock query or `where("shopId","==",selectedShopId)`; shops selector is an unfiltered `shops` read; fresh product collection read | Super-admin; shop admin with `editStock` for own shop | Allowed for super-admin; shop-admin stock list allowed only with matching own-shop filter; product reads public |
+| `src/components/UpdateProducts.jsx:283-284` | `products` | `getDocs(query(orderBy("name")))` | Products-page actor | Allowed, public read |
+| `src/components/UploadProducts.jsx:59-67,256` | `products` | Read all products; count query `where("inStock","==",true)`; add product with zero global stock, product fields, optional search vector | Super-admin or shop admin with `editProduct` | Reads allowed; create allowed for super-admin or `editProduct` with zero stock |
+| `src/components/ProductEditModal.jsx:119` | `products/{productId}` | Update editable product fields and search-vector metadata; no stock fields | Super-admin or shop admin with `editProduct` | Allowed; stock field changes are separately restricted |
+| `src/components/UpdateProducts.jsx:350` | `products/{productId}` | `deleteDoc` | Super-admin only | Allowed only for super-admin; UI now hides Delete from shop admins |
+| `src/components/UpdateProducts.jsx:365-393` | `stock_movements` | Primary: `where(productId==id)`, shop admins additionally `where(shopId==ownShop)`, `orderBy(createdAt desc)`, optional `startAfter`, `limit(50)`; fallback omits ordering/cursor but retains product/shop filters and limit | Super-admin or shop admin with stock access | Allowed with the shop constraint; super-admin may omit it. Composite index may be needed |
+| `src/components/UpdateProducts.jsx:456-474` | `products/{id}`, `stock_movements/{id}` | One batch updates global `stockQuantity/inStock` and creates a movement without shop/operation fields or a `shop_stock` write | Stock editor | **Denied**: not linked to a shop-stock record and does not provide required operation metadata |
+| `src/components/InitializeShopStock.jsx:42` | `shops` | `getDocs(query(orderBy("name")))` | Super-admin | Allowed |
+| `src/components/InitializeShopStock.jsx:86-105` | `shops`, `shop_directory` | Main-shop batch updates selected/previous `isMain` flags and matching directory rows | Super-admin | Allowed when each shop/directory pair is in the same batch and the batch stays within the access-call bound |
+| `src/components/InitializeShopStock.jsx:117-118` | `products`, `shop_stock` | Product collection read plus `where("shopId","==",selectedShopId)` stock query | Super-admin | Allowed; this is the read-only preflight and preview |
+| `src/components/InitializeShopStock.jsx:186-218` | `shop_stock/{shopId}__{productId}`, `stock_movements/{id}` | Atomic paired create: `migration` stock row and `initial_stock` movement with shared ID, selected main shop, product totals, and `shopName` | Super-admin only | Allowed only when the pair and product-total checks pass |
+| `src/components/InitializeShopStock.jsx:249-250` | `products`, `shop_stock` | Verification reads full public product collection and full stock collection | Super-admin | Allowed |
+| `src/components/StockTransferPanel.jsx:59-67` | `shop_directory`, `shops` | Active directory query `where(active==true), orderBy(name)`; super-admin additionally reads shops ordered by name | Shop admin with `editStock`; super-admin | Allowed; directory composite index may be needed |
+| `src/components/StockTransferPanel.jsx:109-113` | `shop_stock/{shopId}__{productId}` | Exact gets for source and destination product stock | Stock admin; super-admin | Allowed for super-admin and edit-stock shop admin. A known-ID foreign-shop exact read is an unavoidable transfer-related exception |
+| `src/components/StockTransferPanel.jsx:179-260` | `shop_stock`, `stock_transfers`, `stock_movements` | Transaction gets source/destination stock; writes two stock rows, one transfer, two movements | Super-admin or source-shop admin with `editStock` | Allowed when shop IDs, integer quantities, names, movement IDs, and before/after values match |
+| `src/components/StockTransfers.jsx:48` | `shops` | `getDocs(query(orderBy("name")))` | Super-admin | Allowed |
+| `src/components/StockTransfers.jsx:79-103` | `stock_transfers` | Shop-admin separate `fromShopId==own` and `toShopId==own` queries; optional `createdAt` lower/upper bounds; `orderBy(createdAt desc)`, cursor and page limit; super-admin all query | Super-admin or shop admin with `editStock` | Allowed with shop equality constraints; composite indexes may be needed |
+| `src/components/Shops.jsx:65-66,90-91` | `shops`, `users` | Shops `orderBy(name)` and unfiltered users list | Super-admin | Allowed only for super-admin |
+| `src/components/Shops.jsx:182-213` | `shops`, `shop_directory` | Shop create/update and directory upsert in one batch; may clear previous main flags | Super-admin | Allowed if paired and within the rule access budget |
+| `src/components/Shops.jsx:241-267` | `users/{uid}` | Super-admin updates role/shopId to assign/remove shop admin | Super-admin | Allowed for another user; cannot alter own role/shopId |
+| `src/components/Sales.jsx:91-92` | `products`, `users` | Products `orderBy(name)`; unfiltered users query with `limit(500)` | POS actor | Products allowed. Users list denied except super-admin; users query is not the intended POS-customer store |
+| `src/components/Sales.jsx:205-217` | `users/{clientId}` | `setDoc(..., merge:true)` for internal POS customer with role `customer` | POS actor | Denied: customer document is not the caller's own UID; use `pos_customers` |
+| `src/components/Sales.jsx:251-306` | `products/{id}`, `orders/{id}` | Transaction reads one product per distinct cart product, updates global stock, creates POS order without `shopId`, `stockLines`, per-shop stock, or movement writes | POS actor | **Denied** by multi-shop POS rules |
+| `src/pages/Register.jsx:63-72` | `users/{auth.uid}` | Create profile fields `firstName,lastName,email,phone,uid,role,createdAt,updatedAt` | New authenticated customer | Allowed only with `role:"customer"` and exact allowed fields |
+| `src/pages/Profile.jsx:43,100-105` | `users/{auth.uid}` | Exact profile get; update first/last name, phone, updatedAt | Signed-in customer | Allowed; role/shop changes denied |
+| `src/pages/Checkout.jsx:92` | `products/{id}` | One exact `getDoc` per cart product | Guest/customer | Allowed, public read |
+| `src/pages/Checkout.jsx:195,198-202` | `users/{uid}/orders/{id}`, `orders/{id}` | Create own nested order and root web order with matching userId; guest root order uses `userId:"guest"` | Signed-in customer or guest | Allowed for own userId/guest non-POS orders |
+| `src/pages/Checkout.jsx:267` | `users/{auth.uid}` | Exact profile read for checkout data | Signed-in customer | Allowed |
+| `src/pages/Orders.jsx:48-51` | `users/{auth.uid}/orders` | `onSnapshot(query(orderBy("createdAt","desc")))` | Signed-in customer | Allowed for own nested orders |
+| `src/pages/OrderSuccess.jsx:64-69` | `orders/{id}`, then own nested order fallback | Signed-in exact root get; fallback exact own nested get. Guest summary is now read from sessionStorage, not Firestore | Signed-in customer or guest | Signed-in own-order reads allowed; guest Firestore read is intentionally avoided to prevent exposing guest order PII |
+| `src/pages/Product.jsx:123-124`; `src/components/WhatsAppOrderButton.jsx:36` | `products/{id}` | Exact public product gets | Public visitor/customer | Allowed |
+| `src/components/Dashboard.jsx:37-41,61-62,78-79,93-119,183-186` | `orders`, `stock_movements`, `users`, `products` | Day bounds on createdAt; recent orders ordered desc/limit 5; movement order desc/limit 10; unfiltered orders; users role==customer and createdAt>=oneWeekAgo; public products query | Super-admin or dashboard-permission shop admin | Super-admin allowed. Shop-admin unscoped orders/movements/users access is denied or requires constraints/permissions not supplied by these queries |
+| `src/components/Customers.jsx:113-115,298-302,321,368-389` | `users`, `orders`, `users/{id}` | Unfiltered users/orders lists; duplicate-phone queries `whatsappNumber==normalizedPhone`; customer update/create | Customer-page actor | Denied for shop admins and denied for internal client records; intended POS contacts belong in `pos_customers` |
+| `src/components/AdminOrders.jsx:35-37,119-155` | `orders/{id}`, `users/{uid}/orders/{id}` | Unscoped orders `orderBy(createdAt desc)`; root status updates only; nested status mirror after root update | Super-admin or orders-permission shop admin | Super-admin allowed. Shop-admin query is denied without shop/order constraints; root update is denied unless it sets valid handler fields and permitted transition |
+| `src/components/AllSales.jsx:37-42` | `orders` | Unscoped `orderBy(createdAt desc)` then client-side POS filter | Super-admin or shop admin | Super-admin allowed. Shop-admin query is denied; must query assigned shop POS orders |
+| `src/components/Footer.jsx:57-63` | `newsletter_emails/{emailNormalized}` | `setDoc` validated email fields; ID is normalized email | Guest/customer | Allowed create/update; reads/deletes are super-admin-only |
+| `src/components/ListProducts.jsx:22-23` | `products` | `getDocs(query(orderBy("name")))` | Public/products page | Allowed |
+| `scripts/prerender.js:57-58` | `products`, `offers` | Products ordered by createdAt desc/limit 1000; offers `endAt > Timestamp.now()` | Build prerender process | Allowed public reads; do not run the prerender as a substitute for Firebase rules testing |
+| `src/context/AdminAuthContext.jsx:41-45,72-75` | `users/{auth.uid}`, `shops/{profile.shopId}` | `onSnapshot` exact user profile, then exact assigned shop | Signed-in account | Own profile and own assigned shop allowed; super-admin can read any shop |
 
-There are no custom claims or trusted server functions here. Every rules authorization derives from `users/{uid}` and, for shop admins, the active `shops/{shopId}` permissions document. A deleted/missing profile, unknown role, missing shop, inactive shop, or malformed permission should deny admin access.
+### Access calls, batches, and transactions
 
-## Rules access-call budget
+Rules access-call limits are 10 document access calls per individual operation and 20 across a transaction/batch; repeated access to the same path is cached. These are static path-set estimates, not emulator measurements.
 
-These are static path-set estimates from the current rules draft, not emulator measurements:
+| Operation | Firestore requests/writes | Estimated distinct rules paths | Limit/result |
+|---|---|---:|---|
+| Initializer preview | 1 products query + 1 selected-shop `shop_stock` query; shop list was previously loaded separately | No write-rule evaluation | Reads product docs returned + stock docs returned (an empty query can still incur a minimum query charge) |
+| Initializer batch | 5 stock creates + 5 movement creates = 10 writes | At most 17: up to 3 per product (stock, movement, product) plus shared user and shop | 5 pairs keeps a safety margin under 20; each individual write is estimated at no more than 6 paths |
+| Initializer verification | 1 products query + 1 full `shop_stock` query | No write-rule evaluation | Reads all returned product and stock documents; super-admin only |
+| Set-main-shop batch | Up to 9 shop/directory pairs = 18 writes | At most 19: up to two distinct after-state paths per pair plus shared user path | UI rejects more than 9 pairs before writing |
+| Stock adjustment (legacy caller) | Current code batches one product update + one movement create | Current payload does not satisfy the linked stock rule | Denied; no `shop_stock` write is issued |
+| Stock transfer transaction | 2 stock reads; 2 stock writes + 1 transfer + 2 movement writes | About 9 unique rule paths (two shops, actor, product, two stock rows, two movements, transfer) | Under the 20-call transaction limit; confirm in emulator before publication |
+| POS sale transaction (legacy caller) | Reads one product per distinct cart item; writes product updates + one order | Current payload omits required multi-shop linkage | Denied; migrate POS to per-shop stock and linked sale records before enabling |
+| Offer banner transaction | One query for `showInBanner==true`, then reads matching docs and optional target; writes cleared offers + selected offer | Authorization reads are shared user/shop paths; client transaction reads/writes scale with existing banner docs | Expected one active banner; there is no query/transaction cap in current client code |
 
-| Operation | Documents referenced by rule lookups | Expected unique paths |
-|---|---|---:|
-| Shop-admin authorization | Current user and assigned shop | 2 |
-| POS order create | Current user and active shop | 2 |
-| POS product/shop-stock/movement writes | Current user, shop, and after-state order; shared paths are cached within a request | 3 |
-| Stock adjustment transaction | Current user, shop, movement, and product | 4 |
-| Transfer transaction | Current user, source/destination shops, product, two stock records, and two movement records; companion writes also inspect the transfer after-state | About 9 |
-| Stock initialization batch (up to 400 writes) | Current user and selected main shop; repeated paths are shared | About 2 unique paths if the `initial_stock` branch above avoids per-product lookups |
+No Firebase Functions/transactions are introduced by this rules update. The initializer's small batch size is derived from the stock/movement/product after-state checks, not the 500-write SDK maximum.
 
-Firestore Rules allow up to 10 document access calls per individual document operation and 20 across a transaction/batch, with repeated same-document accesses cached. The transfer path is intentionally close to the per-operation ceiling. Because this draft has not been compiled or run in the emulator, confirm actual counts in the emulator before publishing; do not add further `get()`/`exists()` paths to transfer validation without re-counting. Avoid per-line-item rule reads: POS stock checks use the order's `stockLines` map so a sale with many products does not add one lookup per product.
+## Manual app smoke script
 
-## Indexes to confirm after Checkpoint B query shapes are final
+Run only in a non-production project after publishing the reviewed rules. The two accounts needed to verify different shop permissions are a super-admin plus separate product-only and stock-only shop admins; use a second stock-only account assigned to another shop to verify isolation.
 
-Single-field indexes are generally automatic. Create the following composite indexes only if the corresponding scoped queries require them:
+1. As super-admin, open **Admin -> Initialize Stock**, select the active main shop, and load the preview. Check that the summary says at most 5 product pairs / 10 writes per batch and estimates no more than 17 rules access calls. Read-only preflight cannot prove write authorization; the first atomic commit is the definitive check.
+2. Pause POS at all shops, confirm the preview, and run initialization. Verify each created `${shopId}__${productId}` stock row has a paired `initial_stock` movement with the same operation ID, including zero-stock products. Check final product totals against summed shop-stock quantities.
+3. Rerun initialization. Existing stock IDs must be skipped and not overwritten. Use a test dataset of 11 products to verify batches of 5, 5, and 1 (10, 10, and 2 writes).
+4. As a stock-only admin, open Products and inspect one product. Confirm stock history and transfers load, and the stock query is constrained to that admin's shop. In Network tools, verify no collection-wide or other-shop stock query occurs.
+5. As a product-only admin, open Products. Confirm stock columns, stock history, and transfer panel are absent, while product edit is available. Confirm no request to `shop_stock` occurs. Delete and Add Product controls must be hidden unless permitted.
+6. As super-admin, use Print with All shops and then one shop. Verify the print rows and shop selector match the chosen scope. As each shop admin, verify the shop is fixed and only its stock is included.
+7. Print grouped by gender then category with enough rows to span pages; confirm the table header repeats, rows do not split, headings are not orphaned, and optional top-level page breaks work. Also test name-only printing.
+8. Attempt a fractional transfer and a transfer from a destination-only account; both must be rejected. As the source shop admin, run a valid transfer and verify two stock rows, one transfer, and two matching movements in one transaction. Sign in as the other shop's stock admin and verify only its inbound history appears.
 
-| Collection | Candidate fields |
-|---|---|
-| `orders` | `shopId ASC`, `orderMethod ASC`, `createdAt DESC` for a shop's POS history |
-| `orders` | `handledByShopId ASC`, `createdAt DESC` for web orders handled by a shop |
-| `stock_movements` | `shopId ASC`, `productId ASC`, `createdAt DESC` for product stock history |
-| `stock_transfers` | `fromShopId ASC`, `createdAt DESC`; separately `toShopId ASC`, `createdAt DESC` |
-| `pos_customers` | `shopId ASC`, `createdAt DESC` if the customer list sorts by creation time |
-| `shop_directory` | `active ASC`, `name ASC` for the transfer selector, which filters active shops and sorts by name |
+Steps 4-6 require distinct shop-admin accounts for product-only, stock-only, and cross-shop visibility checks. A successful transfer itself requires only the source admin; a second account is needed to verify the destination view.
 
-Use the exact index link emitted by Firestore for the finalized query; do not pre-create speculative indexes.
+## Composite indexes - Firebase Console steps
 
-## Test plan
+In Firebase Console, open **Firestore Database -> Indexes -> Composite -> Create index**. Select the collection and fields/directions below. Wait for each index to finish building before testing the corresponding query. Firestore's error link for a finalized query takes precedence if it requests a different field order.
 
-### Rules Playground / single-document checks
+1. `shop_directory`: `active` Ascending, `name` Ascending (transfer selector).
+2. `stock_movements`: `productId` Ascending, `shopId` Ascending, `createdAt` Descending (shop-admin product history); also `productId` Ascending, `createdAt` Descending (super-admin product history).
+3. `stock_transfers`: `fromShopId` Ascending, `createdAt` Descending; separately `toShopId` Ascending, `createdAt` Descending. Keep `createdAt` Descending after the equality field for the date-filtered paginated history queries.
+4. `orders`: `shopId` Ascending, `orderMethod` Ascending, `createdAt` Descending (scoped POS order history); `handledByShopId` Ascending, `createdAt` Descending (assigned web-order history). Add `orderMethod` as an equality field before `handledByShopId` if that exact query produces a Firestore index link.
 
-Use representative Auth UIDs and existing test documents in a non-production project.
+Single-field indexes (for example `offers.endAt`, `shops.name`, `products.name`, `shop_stock.shopId`, and users' individual fields) are normally automatic. Do not create indexes for queries that the application does not issue.
 
-| Case | Expected |
-|---|---|
-| Unauthenticated product get/list | Allow |
-| Unauthenticated active-offer get/list | Allow |
-| Guest order create with `userId: "guest"` and non-POS method | Allow |
-| Unauthenticated newsletter create with all validated fields and doc ID equal to `emailNormalized` | Allow |
-| Newsletter write with extra field, invalid email, non-timestamp `subscribedAt`, or mismatched document ID | Deny |
-| Customer creates their own user doc with `role: "customer"` and no `shopId` | Allow |
-| User creates self as `admin`/`super_admin`, includes `shopId`, or changes own `role`/`shopId` | Deny |
-| Super-admin lists users, reads shops, and assigns another user to an active shop | Allow |
-| Shop admin lists all users or reads another shop document | Deny |
-| Shop admin reads a shop-stock item in their own shop | Allow |
-| Shop admin with `editStock` lists shop stock with `where("shopId", "==", theirShopId)` | Allow |
-| Shop admin with `editStock` lists another shop's stock or uses an unfiltered `shop_stock` query | Deny |
-| Shop admin without `editStock` reads another shop's stock | Deny |
-| Shop admin with `editStock` gets a known destination stock document/directory for a transfer | Allow; list queries remain shop-scoped and writes remain source-shop constrained |
-| Super-admin creates an `initial_stock` movement for an active main shop with unchanged product total | Allow |
-| Non-super-admin creates `initial_stock`, or an initializer targets a non-main/inactive shop | Deny |
-| Transfer record or before/after values contain a fractional quantity | Deny |
-| Shop admin with a disabled page/product permission writes that feature's collection | Deny |
-| Shop admin reads/writes an order or POS customer belonging to another shop | Deny |
-| Shop admin writes `stock_movements` directly without a matching linked write | Deny |
-| Any actor updates/deletes an existing stock movement or transfer | Deny |
+## Rules Playground test cases
 
-### Transaction/manual app tests (not safely testable as a single Playground write)
+Use test identities and documents in a non-production project. For transaction-linked cases, the Playground cannot model all companion writes; validate the atomic app operation against an emulator/test project before production publication.
 
-`getAfter()` checks require all companion writes in the same transaction or batch. Use the app against an emulator/test project:
+| Collection | Actor, operation, path/body or constraints | Expected |
+|---|---|---|
+| `users` | Customer `create users/{ownUid}` with exact registration fields and `role:"customer"`; no `shopId` | Allow |
+| `users` | Customer creates self as `admin`/`super_admin`, adds `shopId`, or updates `role`/`shopId` | Deny |
+| `users` | Customer updates own first/last name and phone only | Allow |
+| `users` | Super-admin assigns another user `role:"admin"` and an active `shopId`; remove by changing to customer and deleting `shopId` | Allow |
+| `users` | Shop admin lists users or super-admin changes own role/shop assignment | Deny |
+| `shops` | Super-admin creates/updates valid shop and paired directory document in one batch | Allow |
+| `shops` | Shop admin gets assigned active shop; gets another shop or lists shops | Allow own get; deny other get/list |
+| `shop_directory` | Super-admin lists/updates matching directory entry; edit-stock admin queries `active==true` ordered by name | Allow |
+| `shop_directory` | Unauthenticated or non-stock shop admin reads; any shop admin writes | Deny |
+| `products` | Guest gets/lists products; editProduct admin changes product description/price/category | Allow |
+| `products` | Product-only admin changes `stockQuantity`/`inStock`; non-admin writes; shop admin deletes | Deny |
+| `products` | New product has zero `stockQuantity` and `inStock:false`; editProduct permission and permitted field set | Allow |
+| `shop_stock` | Super-admin creates `shop_stock/{shopId}__{productId}` with `lastOperationType:"migration"` and matching `lastOperationId` stock movement in same batch; target active main shop and valid existing product total | Allow |
+| `shop_stock` | **Exact failing-write regression:** super-admin creates `shop_stock/{shopId}__{productId}` with the initializer body (`shopId`, `productId`, integer `quantity`, timestamp `updatedAt`, `updatedBy`, `lastOperationType:"migration"`, `lastOperationId` equal to paired movement ID) plus matching movement body | Allow |
+| `shop_stock` | Super-admin creates migration stock without movement, for inactive/non-main shop, or with a mismatched movement ID/quantity | Deny |
+| `shop_stock` | Shop admin with `editStock` lists `where("shopId","==",ownShopId)` | Allow |
+| `shop_stock` | Shop admin lists another shop or uses unfiltered collection query; admin without `editStock` gets stock | Deny |
+| `shop_stock` | Edit-stock shop admin exact-gets a known destination record for transfer | Allow; documented known-ID read exposure |
+| `stock_movements` | **Exact failing-write regression:** super-admin creates `stock_movements/{movementId}` with `type:"initial_stock"`, matching `shop_stock`, `operationId==movementId`, `previousQty:0`, `newQty==change`, unchanged product totals, active `isMain` shop and valid `shopName` | Allow |
+| `stock_movements` | Non-super-admin creates `initial_stock`; initial movement lacks paired stock; any actor updates/deletes movement | Deny |
+| `stock_movements` | Shop stock editor creates adjustment/sale/transfer movement without linked companion records or reads another shop's movement | Deny |
+| `stock_transfers` | Source-shop edit-stock admin creates a valid transaction with source/destination stock and two matching movements; destination shop admin reads inbound record | Allow |
+| `stock_transfers` | Destination-only shop admin creates transfer; fractional quantity; wrong shop, names, before/after, or movement IDs; update/delete | Deny |
+| `pos_customers` | Shop admin creates/updates/list-queries own shop customer using ID `${shopId}__${phone}` and normalized `07/01` phone | Allow |
+| `pos_customers` | Shop admin reads/writes another shop; customer/guest writes; malformed phone or mismatched ID | Deny |
+| `orders` | Guest creates non-POS order with `userId:"guest"`; signed-in customer creates with own UID | Allow |
+| `orders` | Signed-in user creates order for another UID; guest creates POS order | Deny |
+| `orders` | POS actor creates order for own active shop with `shopName` and `stockLines`, together with linked stock/product/movement writes | Allow for super-admin or assigned shop admin |
+| `orders` | Shop admin queries POS orders with own `shopId` and `orderMethod=="pos"`; web orders with own `handledByShopId` and orders permission | Allow |
+| `orders` | Shop admin lists unscoped/all-shop orders or changes POS/web status outside shop/allowed transition | Deny |
+| `offers` | Unauthenticated reads; shop-admin with `offers` creates/updates/deletes | Allow |
+| `offers` | Shop admin without offers permission writes | Deny |
+| `newsletter_emails` | Guest creates `newsletter_emails/{normalizedEmail}` with only validated fields | Allow |
+| `newsletter_emails` | Invalid email, extra field, mismatched document ID, or non-super-admin read/delete | Deny |
 
-1. Successful POS sale with order, per-shop stock decrement, product-total decrement, and one sale movement per product.
-2. Sale with mismatched `stockLines`, negative quantity, insufficient stock, wrong shop, missing operation markers, or a missing movement; each must fail atomically with no partial writes.
-3. Super-admin POS sale at a shop other than the super-admin's home (super-admin has no home shop); ensure both product and `shop_stock` writes succeed.
-4. Stock addition/removal with linked product total, shop-stock quantity, movement, before/after arithmetic, and actor attribution; try a removal below zero and mismatched totals.
-5. Transfer source decrement, destination increment, transfer record, and exactly two matching movement records in one transaction. Try same-shop, inactive destination, insufficient source stock, incorrect shop names, mismatched movement IDs, and a forged destination; each must fail atomically.
-6. Super-admin migration creates main-shop stock records with operation type `migration` and paired `initial_stock` movements; test zero-stock products and repeat attempts. Confirm that a second run skips existing stock documents and performs no stock or movement writes.
-7. Shop admin order query includes only the assigned shop. Web-order status updates use a permitted transition and populate the handling shop fields; wrong-shop and POS-order status changes fail.
-8. Shop and directory create/update in one batch succeeds; either half alone fails.
-9. Run a sale with the largest supported number of distinct product lines and inspect emulator rule access counts.
-10. Verify website checkout, guest checkout, newsletter subscription, public product/offer reads, customer profile access, and sign-in still work.
+The initializer regression case must test the paired writes together: a Rules Playground single-document test of only one side should deny, because the rules require the matching after-state document in the same batch.
 
-## Cutover and rollback
+## Rollback ruleset
 
-1. Do not publish until Checkpoint B has updated POS, product stock, customer, transfer, and all dashboard/sales queries to the linked/scoped shapes above.
-2. The following is the role-hardened single-shop rollback ruleset. It retains the existing single-shop collection behavior but closes self-assignment of `role`/`shopId`. Review it against the current Console rules before deploying it as a rollback:
+This is the role-hardened single-shop rollback from the prior runbook. It is not the original unsafe rules that let a user self-assign `role`. Review against the Console's saved pre-deployment export before using it.
 
 ```firestore
 rules_version = '2';
@@ -269,87 +1114,12 @@ service cloud.firestore {
 }
 ```
 
-3. Keep a version-controlled copy of the exact Console rules text and a Console export before deploying anything. The originally pasted rules allowed users to write their own `role`; do **not** use that unsafe version as a rollback.
-4. Prepare the main shop, migrate existing users and stock, and verify the resulting documents in a non-production project first. This draft intentionally has no delete path for stock, movements, transfers, shops, or user profiles.
-5. Deploy the entire [`firestore.rules`](./firestore.rules) file as one version. Run the tests above, then smoke-test storefront and admin functions.
-6. If cutover fails, restore the reviewed single-shop rules backup from the Console. Do not roll back to the original self-role-writable rules. Keep the multi-shop data intact; the old app may ignore the added shop fields but must not be allowed to write stock until the rules/UI are aligned again.
-7. Never delete or overwrite the multi-shop migration records as a rollback shortcut. Preserve the backed-up pre-cutover rules text and record the deployment timestamp/operator in the release log.
+## Publication and test order
 
-### Current implementation gaps before final publication
+1. Review and manually publish the entire canonical ruleset in Firebase Console.
+2. Run the positive and negative Rules Playground cases above, especially the two paired `initial_stock` writes and self-role-escalation denial.
+3. In a non-production project, use the initializer preview and verify its selected shop is active and main; check batch size and estimated rule calls.
+4. Pause POS at all shops; run the initializer and inspect batch-level failures and final product-vs-stock totals.
+5. Do not enable stock sales/adjustments/customer operations until their legacy client payloads and queries are migrated to the scoped linked shapes documented above.
 
-- POS currently updates only global product quantities and does not write `shopId`, `stockLines`, per-shop stock, or sale movements.
-- Product stock adjustment currently changes global product totals and writes movements without shop/operation linkage.
-- POS customer registration currently writes to `users`; it must move to `pos_customers` with the shop-scoped document ID.
-- Admin Orders, All Sales, and Dashboard currently issue unscoped queries. A locked tab is not a substitute for query/rules scoping.
-- The temporary super-admin stock initializer and shop transfer UI/history are implemented in the client. The rule additions above are still required and have not been emulator-validated.
-- `inStock` is now derived from global product total; product upload/edit no longer presents it as an independently writable attribute.
-
-Until those gaps are closed and the emulator test plan passes, treat this ruleset as a review candidate only.
-
-## Additional stock-read scoping for the Products print feature
-
-The shop-admin print query must be limited to the assigned shop. Use the `canListStock()` replacement above; do not use the older helper below or the candidate's broad standalone `hasProductPermission("editStock")` list branch. Exact destination-document reads remain available to a stock editor for the transfer transaction as documented above.
-
-```firestore
-function canReadStock() {
-  return isSuperAdmin()
-    || (isShopAdmin()
-      && (stockId.matches("^" + currentShopId() + "__.+$")
-        || hasProductPermission("editStock")));
-}
-
-function canListStock() {
-  return isSuperAdmin()
-    || (isShopAdmin()
-      && hasProductPermission("editStock")
-      && resource.data.shopId == currentShopId());
-}
-```
-
-Rules Playground cases: an `editStock` shop admin's `shop_stock` query with `where("shopId", "==", theirShopId)` is allowed; the same query for a different shop and an unfiltered collection query are denied. A direct get of a known destination stock document is allowed for the transfer, while a super-admin may query all stock. Catalogue-only printing must not issue a `shop_stock` request.
-
-## Manual app test script for initialization, transfers, and print
-
-Use a non-production project after applying and reviewing the rule updates. The app code itself makes no Firestore requests until an authorized user explicitly opens the relevant page or confirms an operation.
-
-### Accounts and setup
-
-Prepare:
-
-- One super-admin account.
-- A stock-only shop admin at Shop A (`products.editStock: true`, `editProduct: false`).
-- A product-only shop admin at Shop A (`editProduct: true`, `editStock: false`).
-- A stock-only shop admin at Shop B, to independently verify received stock and inbound history.
-- Optionally, an admin at Shop A with both product permissions, to verify the combined permission path.
-- Two active shops with `shop_directory` records, at least one product, and a known `products.stockQuantity`.
-
-The two shop-admin accounts at Shop A are needed to compare stock-only versus product-only permissions. The Shop B account is needed to verify the receiving shop's view; a successful transfer itself needs only the source admin (or super-admin), not two simultaneous accounts.
-
-### Initialization
-
-1. Sign in as super admin and open **Admin → Initialize Stock**. Confirm the selected shop defaults to the active `isMain` shop, or to active `CBD` if there is no active main flag.
-2. If the intended shop is not main, select it and choose **Set as main shop**. Verify there is exactly one active main shop before loading the preview.
-3. Choose **Load initialization preview**. Verify product count, existing stock count, units to assign, two writes per new product, invalid product quantities, and the per-query read counts. Missing, negative, fractional, or non-numeric product totals are planned as zero and must be reviewed.
-4. Pause POS sales at all shops. Check the confirmation box and choose **Confirm and initialize stock**. Verify processed count, batch progress, failures, and the final total comparison.
-5. In the Console, verify each new `${shopId}__${productId}` record has `lastOperationType: "migration"` and `lastOperationId` equal to its `initial_stock` movement's document ID/`operationId`. Verify sum of all shop quantities per product equals its global `stockQuantity`; resolve mismatches before resuming sales.
-6. Load the preview and run it again. Existing documents must be skipped; the run should report zero writes and must not overwrite stock.
-7. With 401 missing products in a test dataset, confirm the preview plans batches of 200, 200, and 1 product (400, 400, and 2 writes). Do not use the initializer while POS is active; the checkbox is an operator acknowledgement, not a server-enforced POS lock.
-
-### Shop transfers
-
-1. As the Shop A stock-only admin, open Products and click a product row. Confirm source is fixed to Shop A, destination choices include active shops other than A, and the source quantity is displayed.
-2. For a product with no Shop A stock document or zero quantity, confirm transfer entry and review are disabled with a reason. The product-only account must not see the stock panel or make stock reads.
-3. Try a same-shop transfer, zero, negative, fractional, and quantity greater than source stock. Each must be blocked before confirmation. Try an inactive destination and confirm it is not selectable.
-4. Enter a valid quantity and optional note. Check the before/after confirmation; cancel once and verify no writes. Confirm another transfer.
-5. Verify the single transaction created/updated exactly five documents: source and destination `shop_stock`, one `stock_transfers` record, and two linked movement documents. Source and destination totals must change by equal/opposite amounts; the global product total must not change.
-6. Open **Shop Transfers** as Shop A admin. Confirm outbound history, product/date filters, and that unrelated shops' records are not visible. As Shop B admin, confirm the same transfer appears as inbound and the Shop B quantity increased.
-7. As super admin, select a different source/destination pair in the product stock modal, transfer a product, then filter the history by all shops and by each shop. Try the same invalid quantities and same-shop case.
-8. In browser Network tools, verify a shop admin uses no collection-wide `shop_stock` query. The stock panel requests only the chosen product's source and destination document IDs; a shop admin's print query lists only their assigned `shopId`.
-
-### Print regression
-
-1. As the product-only admin, print a catalogue without stock columns and verify no `shop_stock` request is made.
-2. As a stock admin, choose stock columns while the shop has no stock documents. Verify the dialog explains that stock initialization is needed and offers the catalogue fallback. With Hide zero stock off, the products remain visible with zero quantities; turn it on and verify the explicit empty state blocks printing until you untick it or remove the stock columns.
-3. After initialization, verify the print notice is absent when stock records exist and the stock totals match the selected shop.
-
-No manual test in this script was run as part of this code change. No Firestore data, Console rules, emulator, or Firebase tooling was accessed.
+No Rules Playground, emulator, Console, or data operation was run during this code change.

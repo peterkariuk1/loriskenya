@@ -1,6 +1,16 @@
-const MAX_BATCH_OPERATIONS = 400;
+const MAX_BATCH_OPERATIONS = 500;
 const WRITES_PER_PRODUCT = 2;
-const PRODUCTS_PER_BATCH = Math.floor(MAX_BATCH_OPERATIONS / WRITES_PER_PRODUCT);
+const MAX_RULE_ACCESS_CALLS_PER_BATCH = 20;
+const SHARED_RULE_ACCESS_CALLS = 2;
+const RULE_ACCESS_CALLS_PER_PRODUCT = 3;
+const RULE_ACCESS_CALL_SAFETY_MARGIN = 1;
+const PRODUCTS_PER_BATCH = Math.min(
+  Math.floor(MAX_BATCH_OPERATIONS / WRITES_PER_PRODUCT),
+  Math.floor(
+    (MAX_RULE_ACCESS_CALLS_PER_BATCH - SHARED_RULE_ACCESS_CALLS - RULE_ACCESS_CALL_SAFETY_MARGIN)
+      / RULE_ACCESS_CALLS_PER_PRODUCT,
+  ),
+);
 
 const productName = (product) => (
   typeof product?.name === "string" && product.name.trim()
@@ -68,6 +78,8 @@ export function planShopStockInitialization({
     batches.push({
       products: batchProducts,
       writeCount: batchProducts.length * WRITES_PER_PRODUCT,
+      estimatedRuleAccessCalls: SHARED_RULE_ACCESS_CALLS
+        + batchProducts.length * RULE_ACCESS_CALLS_PER_PRODUCT,
     });
   }
 

@@ -1,0 +1,270 @@
+.shops-page {
+  color: var(--color-text-primary);
+}
+
+.shops-page-header,
+.shops-panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.shops-page-header {
+  margin-bottom: 22px;
+}
+
+.shops-page-header h1,
+.shops-panel h2 {
+  margin: 0;
+}
+
+.shops-page-header p,
+.shops-panel-heading p {
+  margin: 6px 0 0;
+  color: var(--color-text-secondary, #667085);
+}
+
+.shops-eyebrow {
+  color: var(--color-text-secondary, #667085);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  margin: 0 0 6px !important;
+  text-transform: uppercase;
+}
+
+.shops-primary-button,
+.shops-text-button,
+.shops-danger-button {
+  align-items: center;
+  display: inline-flex;
+  gap: 8px;
+  justify-content: center;
+}
+
+.shops-primary-button {
+  background: var(--color-surface-emphasis);
+  border: 0;
+  border-radius: 6px;
+  color: var(--color-text-on-dark);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  padding: 11px 16px;
+}
+
+.shops-primary-button:disabled,
+.shops-text-button:disabled,
+.shops-danger-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.shops-layout {
+  align-items: start;
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(210px, 0.8fr) minmax(0, 2fr);
+}
+
+.shops-main-column {
+  display: grid;
+  gap: 18px;
+}
+
+.shops-panel {
+  background: var(--color-surface-primary, #fff);
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-radius: 8px;
+  padding: 20px;
+}
+
+.shops-panel h2 {
+  font-size: 18px;
+}
+
+.shops-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.shops-list-item {
+  background: transparent;
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-radius: 6px;
+  color: inherit;
+  cursor: pointer;
+  display: grid;
+  gap: 4px;
+  padding: 12px;
+  text-align: left;
+}
+
+.shops-list-item.selected {
+  border-color: var(--color-surface-emphasis);
+  box-shadow: 0 0 0 1px var(--color-surface-emphasis);
+}
+
+.shops-list-name {
+  font-weight: 700;
+}
+
+.shops-list-meta,
+.shops-admin-list small,
+.shops-user-results small {
+  color: var(--color-text-secondary, #667085);
+  display: block;
+  font-size: 12px;
+  margin-top: 3px;
+}
+
+.shops-form {
+  display: grid;
+  gap: 18px;
+}
+
+.shops-field {
+  display: grid;
+  font-weight: 600;
+  gap: 7px;
+}
+
+.shops-field input {
+  border: 1px solid var(--color-border, #d0d5dd);
+  border-radius: 5px;
+  font: inherit;
+  min-height: 40px;
+  padding: 8px 10px;
+}
+
+.shops-checkbox-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+}
+
+.shops-checkbox-grid label,
+.shops-permissions label {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+}
+
+.shops-permissions {
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-radius: 6px;
+  display: grid;
+  gap: 11px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 14px;
+}
+
+.shops-permissions legend {
+  font-weight: 700;
+  padding: 0 6px;
+}
+
+.shops-text-button {
+  background: transparent;
+  border: 0;
+  color: var(--color-text-primary);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  padding: 8px;
+}
+
+.shops-danger-button {
+  background: transparent;
+  border: 1px solid #d92d20;
+  border-radius: 5px;
+  color: #b42318;
+  cursor: pointer;
+  font: inherit;
+  padding: 7px 10px;
+}
+
+.shops-admin-list,
+.shops-user-results {
+  list-style: none;
+  margin: 14px 0;
+  padding: 0;
+}
+
+.shops-admin-list li,
+.shops-user-results li {
+  align-items: center;
+  border-bottom: 1px solid var(--color-border, #eaecf0);
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  padding: 11px 0;
+}
+
+.shops-search {
+  margin-top: 20px;
+}
+
+.shops-search-control {
+  align-items: center;
+  border: 1px solid var(--color-border, #d0d5dd);
+  border-radius: 5px;
+  display: flex;
+  gap: 8px;
+  padding: 0 10px;
+}
+
+.shops-search-control input {
+  border: 0;
+  flex: 1;
+  min-width: 0;
+  outline: 0;
+}
+
+.shops-message,
+.shops-empty,
+.shops-loading,
+.shops-result-note {
+  color: var(--color-text-secondary, #667085);
+}
+
+.shops-message {
+  border-radius: 6px;
+  margin: 0 0 16px;
+  padding: 11px 14px;
+}
+
+.shops-error {
+  background: #fef3f2;
+  color: #b42318;
+}
+
+.shops-success {
+  background: #ecfdf3;
+  color: #027a48;
+}
+
+.shops-empty {
+  padding: 12px 0;
+}
+
+.shops-result-note {
+  font-size: 13px;
+}
+
+@media (max-width: 760px) {
+  .shops-page-header,
+  .shops-panel-heading {
+    align-items: flex-start;
+  }
+
+  .shops-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .shops-permissions {
+    grid-template-columns: 1fr;
+  }
+}

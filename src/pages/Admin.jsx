@@ -6,7 +6,7 @@ import { signOut } from "firebase/auth";
 import {
   FiMenu, FiX, FiHome, FiShoppingBag, FiUsers, FiPackage,
   FiLogOut, FiChevronLeft, FiChevronRight,
-  FiList, FiLoader, FiTag
+  FiList, FiLoader, FiTag, FiSettings
 } from "react-icons/fi";
 import logoImage from "../assets/lorislogo.png";
 import AdminOrders from "../components/AdminOrders";
@@ -17,6 +17,7 @@ import Sales from "../components/Sales";
 import AllSales from "../components/AllSales";
 import AdminOffers from "../components/AdminOffers";
 import Dashboard from "../components/Dashboard";
+import Shops from "../components/Shops.jsx";
 import { useAdminAuth } from "../context/adminAuth.js";
 import { isShopAdmin, isSuperAdmin } from "../utils/adminAccess.js";
 
@@ -94,6 +95,8 @@ const Admin = () => {
         return <AdminOffers />;
       case "customers":
         return <Customers />;
+      case "shops":
+        return <Shops />;
       default:
         return <Dashboard onNavigateToTab={handleTabChange} />;
     }
@@ -156,6 +159,14 @@ const Admin = () => {
                   <span>Dashboard</span>
                 </button>
               </li>
+              {isSuperAdmin(profile) && (
+                <li className={activeTab === "shops" ? "active" : ""}>
+                  <button onClick={() => handleTabChange("shops")}>
+                    <FiSettings size={18} />
+                    <span>Shops</span>
+                  </button>
+                </li>
+              )}
               <li className={activeTab === "orders" ? "active" : ""}>
                 <button onClick={() => handleTabChange("orders")}>
                   <FiShoppingBag size={18} />

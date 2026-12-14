@@ -145,8 +145,11 @@ function InitializeShopStock({ actor }) {
       || !selectedShop
       || selectedShop.isMain !== true
       || confirmed !== true
-      || !auth.currentUser?.uid
     ) {
+      return;
+    }
+    if (!auth.currentUser?.uid) {
+      setRunError("Your sign-in session could not be verified. Sign in again before initializing stock.");
       return;
     }
 

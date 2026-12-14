@@ -271,7 +271,7 @@ test("empty stock results default to visible zero rows and explain missing recor
   assert.ok(defaults.rows.every((row) => row.stockQuantity === 0));
   assert.equal(
     defaults.stockNotice,
-    "No stock records exist for CBD yet. Run the stock initialization (Shops page) or record stock first."
+    "No stock records exist for CBD yet. Run the stock initialization first or record stock first."
   );
 
   const hidden = buildPrintModel({

@@ -266,7 +266,7 @@ export function buildPrintModel({ products = [], stockRows = [], shops = [], opt
   const printedAt = actor?.printedAt instanceof Date ? actor.printedAt : new Date();
   const stockList = resolved.includeStock || resolved.includeShop;
   const stockNotice = stockQueryNeeded && inputStockRows.length === 0
-    ? `No stock records exist for ${scopeLabel} yet. Run the stock initialization (Shops page) or record stock first.`
+    ? `No stock records exist for ${scopeLabel} yet. Run the stock initialization first or record stock first.`
     : "";
   let emptyMessage = "";
   if (!rows.length) {

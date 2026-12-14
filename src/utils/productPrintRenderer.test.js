@@ -68,7 +68,7 @@ test("renderer prints the missing-stock warning", () => {
   });
   const html = renderProductPrintHtml(model);
 
-  assert.match(html, /No stock records exist for CBD yet\. Run the stock initialization \(Shops page\) or record stock first\./);
+  assert.match(html, /No stock records exist for CBD yet\. Run the stock initialization first or record stock first\./);
 });
 
 test("filename uses a normalized scope slug and the Nairobi date", () => {

@@ -5,7 +5,10 @@ const formatNumber = (value) => {
     : "0";
 };
 
-const formatPrice = (value) => `KSh ${formatNumber(Math.round(Number(value) || 0))}`;
+const formatPrice = (value) => {
+  const price = Number(value);
+  return `KSh ${Number.isFinite(price) ? price.toLocaleString() : "0"}`;
+};
 const countLabel = (value, singular, plural = `${singular}s`) => (
   `${formatNumber(value)} ${Number(value) === 1 ? singular : plural}`
 );
@@ -28,6 +31,11 @@ export const escapePrintHtml = (value) => String(value ?? "")
 
 const renderCell = (row, column) => {
   const value = row[column.key];
+  if (column.key === "productName") {
+    const gender = String(row.gender || "Other");
+    const displayGender = gender.charAt(0).toUpperCase() + gender.slice(1);
+    return `<td><strong>${escapePrintHtml(row.productName)}</strong><small class="print-product-meta">${escapePrintHtml(row.category)} · ${escapePrintHtml(displayGender)}</small></td>`;
+  }
   const formatted = column.key === "price"
     ? formatPrice(value)
     : column.key === "stockQuantity"
@@ -100,6 +108,7 @@ const printStyles = `
   .print-table th, .print-table td { padding: 2.2mm 2mm; border-bottom: 1px solid #777; text-align: left; vertical-align: top; }
   .print-table thead th { border-top: 1px solid #000; border-bottom: 2px solid #000; font-weight: 700; }
   .print-table .print-number { text-align: right; white-space: nowrap; }
+  .print-product-meta { display: block; margin-top: 1mm; color: #333; font-size: 8.5pt; }
   .print-table tbody tr { break-inside: avoid; page-break-inside: avoid; }
   .print-subtotal th, .print-subtotal td { border-top: 1.5px solid #000; border-bottom: 2px solid #000; font-weight: 700; }
   .print-parent-subtotal { margin: 1mm 0 4mm; padding: 2mm; border-top: 1.5px solid #000; border-bottom: 2px solid #000; text-align: right; font-weight: 700; break-inside: avoid; }

@@ -101,7 +101,10 @@ const Admin = () => {
       case "products":
         return showProductUpload
           ? <><button type="button" className="admin-back-button" onClick={() => setShowProductUpload(false)}>Back to Products</button><UploadProducts /></>
-          : <UpdateProducts onAddProduct={() => setShowProductUpload(true)} />;
+          : <UpdateProducts
+            onAddProduct={() => setShowProductUpload(true)}
+            actor={{ firebaseUser, profile, shop }}
+          />;
       case "offers":
         return <AdminOffers />;
       case "customers":

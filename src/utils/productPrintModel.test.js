@@ -68,6 +68,18 @@ test("stock-only and dual-permission shop admins are pinned to their assigned sh
   }
 });
 
+test("shop admins with stock permission always include their fixed shop column", () => {
+  const model = buildPrintModel({
+    products,
+    stockRows,
+    shops,
+    actor: shopActor({ editProduct: false, editStock: true }),
+    options: { includeStock: true, includeShop: false, hideZeroStock: false },
+  });
+  assert.equal(model.options.includeShop, true);
+  assert.ok(model.rows.every((row) => row.shopName === "CBD"));
+});
+
 test("super-admin All shops prints existing stock rows only and can include stored zero rows", () => {
   const hidden = buildPrintModel({
     products,

@@ -25,6 +25,7 @@ test("renderer escapes hostile product, shop, and user strings", () => {
   const html = renderProductPrintHtml(model);
 
   assert.ok(html.includes("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &quot;Perfume&quot;"));
+  assert.ok(html.includes("A &amp; &quot;B&quot;"));
   assert.ok(html.includes("&lt;img src=x onerror=&quot;bad&quot;&gt; &amp; Co"));
   assert.ok(html.includes("Admin &amp; Co"));
   assert.equal(html.includes("<script>"), false);

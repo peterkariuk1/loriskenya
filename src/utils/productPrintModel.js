@@ -69,7 +69,8 @@ const resolveOptions = (options, actor) => {
     scopeShopId,
     includePrice: options.includePrice !== false,
     includeStock,
-    includeShop: requestedShopColumn || (superAdmin && scopeShopId === "all" && includeStock),
+    includeShop: canPrintStock
+      && (!superAdmin || requestedShopColumn || (scopeShopId === "all" && includeStock)),
     groupByGender: options.groupByGender === true,
     groupByCategory: options.groupByCategory === true,
     startGroupsOnNewPage: options.startGroupsOnNewPage === true,

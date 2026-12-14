@@ -236,7 +236,7 @@ service cloud.firestore {
             && adjustmentMovementAfterMatches(data.lastOperationId, shopId, productId, previousQty, data.quantity))
           ||
           (data.lastOperationType in ["transfer_out", "transfer_in"]
-            && (isSuperAdmin() || (isShopAdmin() && hasProductPermission("editStock")))
+            && isSuperAdmin()
             && transferAfterMatchesStock(
               data.lastOperationId, shopId, productId, previousQty, data.quantity, data.lastOperationType
             ))
@@ -381,18 +381,14 @@ service cloud.firestore {
               movement, movement.operationId, "transfer_out", movement.shopId,
               movement.previousQty, movement.newQty
             )
-            && (isSuperAdmin() || (isShopAdmin()
-              && currentShopId() == getAfter(transferPath(movement.operationId)).data.fromShopId
-              && hasProductPermission("editStock"))))
+            && isSuperAdmin())
           ||
           (movement.type == "transfer_in"
             && movementMatchesTransfer(
               movement, movement.operationId, "transfer_in", movement.shopId,
               movement.previousQty, movement.newQty
             )
-            && (isSuperAdmin() || (isShopAdmin()
-              && currentShopId() == getAfter(transferPath(movement.operationId)).data.fromShopId
-              && hasProductPermission("editStock"))))
+            && isSuperAdmin())
           ||
           (movement.type == "initial_stock"
             && movement.operationId == movementId
@@ -455,12 +451,7 @@ service cloud.firestore {
         && transfer.fromMovementId is string
         && transfer.toMovementId is string
         && transfer.fromMovementId != transfer.toMovementId
-        && (
-          isSuperAdmin()
-          || (isShopAdmin()
-            && currentShopId() == transfer.fromShopId
-            && hasProductPermission("editStock"))
-        )
+        && isSuperAdmin()
         && exists(stockPath(transfer.fromShopId, transfer.productId))
         && get(stockPath(transfer.fromShopId, transfer.productId)).data.quantity == transfer.fromBefore
         && currentStockQuantity(transfer.toShopId, transfer.productId) == transfer.toBefore
@@ -746,7 +737,9 @@ service cloud.firestore {
     match /shop_stock/{stockId} {
       function canReadStock() {
         return isSuperAdmin()
-          || (isShopAdmin() && hasProductPermission("editStock"));
+          || (isShopAdmin()
+            && hasProductPermission("editStock")
+            && resource.data.shopId == currentShopId());
       }
 
       function canListStock() {
@@ -775,7 +768,7 @@ service cloud.firestore {
           )
           || (
             data.lastOperationType in ["transfer_out", "transfer_in"]
-            && (isSuperAdmin() || (isShopAdmin() && hasProductPermission("editStock")))
+            && isSuperAdmin()
             && transferAfterMatchesStock(
               data.lastOperationId, shopId, productId, previousQty, data.quantity, data.lastOperationType
             )
@@ -822,13 +815,7 @@ service cloud.firestore {
     }
 
     match /stock_transfers/{transferId} {
-      allow get, list: if isSuperAdmin()
-        || (
-          isShopAdmin()
-          && hasProductPermission("editStock")
-          && (resource.data.fromShopId == currentShopId()
-            || resource.data.toShopId == currentShopId())
-        );
+      allow get, list: if isSuperAdmin();
       allow create: if validTransferRecord(transferId, request.resource.data);
       allow update, delete: if false;
     }

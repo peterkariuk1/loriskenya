@@ -11,7 +11,7 @@ import {
   where,
 } from "firebase/firestore";
 import { auth, db } from "../../firebase/firebaseConfig.js";
-import { canTransferStock, isShopAdmin, isSuperAdmin } from "../utils/adminAccess.js";
+import { canTransferStock, isSuperAdmin } from "../utils/adminAccess.js";
 import { getStockTransferValidationError } from "../utils/stockTransfer.js";
 
 const isValidQuantity = (value) => (
@@ -22,7 +22,7 @@ const isValidQuantity = (value) => (
 
 function StockTransferPanel({ product, actor }) {
   const superAdmin = isSuperAdmin(actor?.profile);
-  const canTransfer = canTransferStock(actor?.profile, actor?.shop);
+  const canTransfer = canTransferStock(actor?.profile);
   const [shops, setShops] = useState([]);
   const [directory, setDirectory] = useState([]);
   const [sourceShopId, setSourceShopId] = useState("");
@@ -39,11 +39,10 @@ function StockTransferPanel({ product, actor }) {
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const sourceOptions = useMemo(() => (
-    superAdmin
-      ? shops.filter((shop) => shop.active === true)
-      : (isShopAdmin(actor?.profile, actor?.shop) ? [actor.shop] : [])
-  ), [actor?.profile, actor?.shop, shops, superAdmin]);
+  const sourceOptions = useMemo(
+    () => shops.filter((shop) => shop.active === true),
+    [shops],
+  );
   const sourceShop = sourceOptions.find((shop) => shop.id === sourceShopId) || null;
   const destinationShop = directory.find((shop) => shop.id === destinationShopId) || null;
   const destinationOptions = directory.filter((shop) => (
@@ -73,9 +72,7 @@ function StockTransferPanel({ product, actor }) {
         id: shopDoc.id,
         ...shopDoc.data(),
       }));
-      const nextSourceOptions = superAdmin
-        ? nextShops.filter((shop) => shop.active === true)
-        : (isShopAdmin(actor?.profile, actor?.shop) ? [actor.shop] : []);
+      const nextSourceOptions = nextShops.filter((shop) => shop.active === true);
       const preferredSource = nextSourceOptions.find((shop) => shop.isMain === true)
         || nextSourceOptions[0];
       const preferredDestination = nextDirectory.find((shop) => shop.id !== preferredSource?.id);
@@ -89,7 +86,7 @@ function StockTransferPanel({ product, actor }) {
     } finally {
       setShopsLoading(false);
     }
-  }, [actor?.profile, actor?.shop, canTransfer, superAdmin]);
+  }, [canTransfer, superAdmin]);
 
   useEffect(() => {
     loadShops();
@@ -101,7 +98,13 @@ function StockTransferPanel({ product, actor }) {
     setDestinationQuantity(null);
     setSourceHasDocument(false);
     setReview(null);
-    if (!sourceShopId || !destinationShopId || sourceShopId === destinationShopId || !product?.id) {
+    if (
+      !canTransfer
+      || !sourceShopId
+      || !destinationShopId
+      || sourceShopId === destinationShopId
+      || !product?.id
+    ) {
       setStockLoading(false);
       return () => { active = false; };
     }
@@ -127,7 +130,7 @@ function StockTransferPanel({ product, actor }) {
       });
 
     return () => { active = false; };
-  }, [destinationShopId, product?.id, sourceShopId]);
+  }, [canTransfer, destinationShopId, product?.id, sourceShopId]);
 
   const validateTransfer = () => {
     if (!sourceShop || !destinationShop) return "Choose an active source and destination shop.";

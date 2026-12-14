@@ -29,7 +29,7 @@ const formatDate = (value) => {
 
 function StockTransfers({ actor }) {
   const superAdmin = isSuperAdmin(actor?.profile);
-  const canView = canTransferStock(actor?.profile, actor?.shop);
+  const canView = canTransferStock(actor?.profile);
   const [shops, setShops] = useState([]);
   const [shopFilter, setShopFilter] = useState("");
   const [productFilter, setProductFilter] = useState("");

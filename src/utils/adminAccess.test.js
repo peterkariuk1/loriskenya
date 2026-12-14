@@ -35,7 +35,7 @@ test("super admins can access every page without a shop", () => {
   }
   assert.deepEqual(productPermissions(user, null), { editStock: true, editProduct: true });
   assert.equal(canPrintProducts(user, null), true);
-  assert.equal(canTransferStock(user, null), true);
+  assert.equal(canTransferStock(user), true);
 });
 
 test("shop admins receive only explicit permissions and the two always-on pages", () => {
@@ -49,17 +49,17 @@ test("shop admins receive only explicit permissions and the two always-on pages"
   assert.equal(canAccessPage(user, shop, "products"), false);
   assert.equal(canAccessPage(user, shop, "transfers"), false);
   assert.equal(canPrintProducts(user, shop), false);
-  assert.equal(canTransferStock(user, shop), false);
+  assert.equal(canTransferStock(user), false);
 
   const stockEditor = {
     ...shop,
     permissions: { ...shop.permissions, products: { editStock: true, editProduct: false } },
   };
   assert.equal(canAccessPage(user, stockEditor, "products"), true);
-  assert.equal(canAccessPage(user, stockEditor, "transfers"), true);
+  assert.equal(canAccessPage(user, stockEditor, "transfers"), false);
   assert.deepEqual(productPermissions(user, stockEditor), { editStock: true, editProduct: false });
   assert.equal(canPrintProducts(user, stockEditor), true);
-  assert.equal(canTransferStock(user, stockEditor), true);
+  assert.equal(canTransferStock(user), false);
 
   const productEditor = {
     ...shop,
@@ -68,7 +68,7 @@ test("shop admins receive only explicit permissions and the two always-on pages"
   assert.equal(canAccessPage(user, productEditor, "products"), true);
   assert.equal(canAccessPage(user, productEditor, "transfers"), false);
   assert.equal(canPrintProducts(user, productEditor), true);
-  assert.equal(canTransferStock(user, productEditor), false);
+  assert.equal(canTransferStock(user), false);
 });
 
 test("missing, mismatched, inactive, or malformed shops deny shop-admin access", () => {

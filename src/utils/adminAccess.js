@@ -31,15 +31,13 @@ export const canPrintProducts = (user, shop) => {
   return permissions.editProduct || permissions.editStock;
 };
 
-export const canTransferStock = (user, shop) => (
-  isSuperAdmin(user) || productPermissions(user, shop).editStock
-);
+export const canTransferStock = (user) => isSuperAdmin(user);
 
 export const canAccessPage = (user, shop, page) => {
   if (isSuperAdmin(user)) return true;
   if (!isShopAdmin(user, shop)) return false;
   if (page === "sales" || page === "all-sales") return true;
-  if (page === "transfers") return canTransferStock(user, shop);
+  if (page === "transfers") return canTransferStock(user);
   if (page === "products") {
     const permissions = productPermissions(user, shop);
     return permissions.editStock || permissions.editProduct;

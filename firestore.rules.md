@@ -247,7 +247,7 @@ service cloud.firestore {
             && adjustmentMovementAfterMatches(data.lastOperationId, shopId, productId, previousQty, data.quantity))
           ||
           (data.lastOperationType in ["transfer_out", "transfer_in"]
-            && (isSuperAdmin() || (isShopAdmin() && hasProductPermission("editStock")))
+            && isSuperAdmin()
             && transferAfterMatchesStock(
               data.lastOperationId, shopId, productId, previousQty, data.quantity, data.lastOperationType
             ))
@@ -392,18 +392,14 @@ service cloud.firestore {
               movement, movement.operationId, "transfer_out", movement.shopId,
               movement.previousQty, movement.newQty
             )
-            && (isSuperAdmin() || (isShopAdmin()
-              && currentShopId() == getAfter(transferPath(movement.operationId)).data.fromShopId
-              && hasProductPermission("editStock"))))
+            && isSuperAdmin())
           ||
           (movement.type == "transfer_in"
             && movementMatchesTransfer(
               movement, movement.operationId, "transfer_in", movement.shopId,
               movement.previousQty, movement.newQty
             )
-            && (isSuperAdmin() || (isShopAdmin()
-              && currentShopId() == getAfter(transferPath(movement.operationId)).data.fromShopId
-              && hasProductPermission("editStock"))))
+            && isSuperAdmin())
           ||
           (movement.type == "initial_stock"
             && movement.operationId == movementId
@@ -466,12 +462,7 @@ service cloud.firestore {
         && transfer.fromMovementId is string
         && transfer.toMovementId is string
         && transfer.fromMovementId != transfer.toMovementId
-        && (
-          isSuperAdmin()
-          || (isShopAdmin()
-            && currentShopId() == transfer.fromShopId
-            && hasProductPermission("editStock"))
-        )
+        && isSuperAdmin()
         && exists(stockPath(transfer.fromShopId, transfer.productId))
         && get(stockPath(transfer.fromShopId, transfer.productId)).data.quantity == transfer.fromBefore
         && currentStockQuantity(transfer.toShopId, transfer.productId) == transfer.toBefore
@@ -757,7 +748,9 @@ service cloud.firestore {
     match /shop_stock/{stockId} {
       function canReadStock() {
         return isSuperAdmin()
-          || (isShopAdmin() && hasProductPermission("editStock"));
+          || (isShopAdmin()
+            && hasProductPermission("editStock")
+            && resource.data.shopId == currentShopId());
       }
 
       function canListStock() {
@@ -786,7 +779,7 @@ service cloud.firestore {
           )
           || (
             data.lastOperationType in ["transfer_out", "transfer_in"]
-            && (isSuperAdmin() || (isShopAdmin() && hasProductPermission("editStock")))
+            && isSuperAdmin()
             && transferAfterMatchesStock(
               data.lastOperationId, shopId, productId, previousQty, data.quantity, data.lastOperationType
             )
@@ -833,13 +826,7 @@ service cloud.firestore {
     }
 
     match /stock_transfers/{transferId} {
-      allow get, list: if isSuperAdmin()
-        || (
-          isShopAdmin()
-          && hasProductPermission("editStock")
-          && (resource.data.fromShopId == currentShopId()
-            || resource.data.toShopId == currentShopId())
-        );
+      allow get, list: if isSuperAdmin();
       allow create: if validTransferRecord(transferId, request.resource.data);
       allow update, delete: if false;
     }
@@ -873,8 +860,8 @@ service cloud.firestore {
 
 - The initializer's stock batch was rejected because `validStockMovementData` did not allow `type: "initial_stock"` or its `shopName` field, and `validMovementCreate` had no initialization branch.
 - The initialization branch now requires a super-admin, an active `isMain` shop, an unchanged product total (invalid/missing totals are treated as zero), and a matching stock/movement pair in the same commit. A migration stock write without its movement is denied, and a movement without its stock record is denied.
-- `shop_stock` list access is restricted to super-admins or a shop admin with `products.editStock` and a `where("shopId", "==", assignedShopId)` constraint. Exact-document stock reads remain available to an edit-stock shop admin because the transfer transaction must read destination stock. Firestore rules cannot distinguish that transaction read from a direct get to a known foreign-shop stock ID; this is a residual read exposure. Do not list or export another shop's stock using that exception.
-- Transfer quantity and before/after fields must be integers; fractional transfers are denied.
+- `shop_stock` reads are restricted to super-admins or a shop admin with `products.editStock` accessing only the assigned shop. List queries must include `where("shopId", "==", assignedShopId)`. Exact-document gets enforce the same shop ID check.
+- Shop transfers are super-admin-only in the UI and rules. This avoids exposing destination-shop stock through transaction exact-gets and avoids showing both shops' balances in transfer records to a shop admin. Transfer quantity and before/after fields must be integers; fractional transfers are denied.
 - User self-creation is restricted to a customer-profile shape and self-updates to profile fields only. Only a super-admin can assign another user's `role`/`shopId`; self-promotion, self-shop assignment, role escalation to `super_admin`, and user deletion are denied.
 - Signed-in order creation is tied to `request.auth.uid`; guests can create only guest non-POS orders. Shop-admin web-order reads are scoped to orders assigned to their shop. POS order/stock changes require the linked multi-shop shape.
 - `pos_customers` is the intended shop-scoped POS customer collection. Existing POS/customer UI paths still write or query `users`; those requests are denied by design and must be migrated before those flows can be considered working.
@@ -923,11 +910,11 @@ The table accounts for every Firestore SDK call site found under `src/` and `scr
 | `src/components/InitializeShopStock.jsx:117-118` | `products`, `shop_stock` | Product collection read plus `where("shopId","==",selectedShopId)` stock query | Super-admin | Allowed; this is the read-only preflight and preview |
 | `src/components/InitializeShopStock.jsx:186-218` | `shop_stock/{shopId}__{productId}`, `stock_movements/{id}` | Atomic paired create: `migration` stock row and `initial_stock` movement with shared ID, selected main shop, product totals, and `shopName` | Super-admin only | Allowed only when the pair and product-total checks pass |
 | `src/components/InitializeShopStock.jsx:249-250` | `products`, `shop_stock` | Verification reads full public product collection and full stock collection | Super-admin | Allowed |
-| `src/components/StockTransferPanel.jsx:59-67` | `shop_directory`, `shops` | Active directory query `where(active==true), orderBy(name)`; super-admin additionally reads shops ordered by name | Shop admin with `editStock`; super-admin | Allowed; directory composite index may be needed |
-| `src/components/StockTransferPanel.jsx:109-113` | `shop_stock/{shopId}__{productId}` | Exact gets for source and destination product stock | Stock admin; super-admin | Allowed for super-admin and edit-stock shop admin. A known-ID foreign-shop exact read is an unavoidable transfer-related exception |
-| `src/components/StockTransferPanel.jsx:179-260` | `shop_stock`, `stock_transfers`, `stock_movements` | Transaction gets source/destination stock; writes two stock rows, one transfer, two movements | Super-admin or source-shop admin with `editStock` | Allowed when shop IDs, integer quantities, names, movement IDs, and before/after values match |
+| `src/components/StockTransferPanel.jsx:59-67` | `shop_directory`, `shops` | Active directory query `where(active==true), orderBy(name)` and shops ordered by name | Super-admin only; shop admins do not mount/query the transfer panel | Allowed only for super-admin; directory composite index may be needed |
+| `src/components/StockTransferPanel.jsx:109-113` | `shop_stock/{shopId}__{productId}` | Exact gets for source and destination product stock | Super-admin | Allowed for super-admin; shop admins can only exact-get own-shop stock through other stock UI |
+| `src/components/StockTransferPanel.jsx:179-260` | `shop_stock`, `stock_transfers`, `stock_movements` | Transaction gets source/destination stock; writes two stock rows, one transfer, two movements | Super-admin only | Allowed when shop IDs, integer quantities, names, movement IDs, and before/after values match |
 | `src/components/StockTransfers.jsx:48` | `shops` | `getDocs(query(orderBy("name")))` | Super-admin | Allowed |
-| `src/components/StockTransfers.jsx:79-103` | `stock_transfers` | Shop-admin separate `fromShopId==own` and `toShopId==own` queries; optional `createdAt` lower/upper bounds; `orderBy(createdAt desc)`, cursor and page limit; super-admin all query | Super-admin or shop admin with `editStock` | Allowed with shop equality constraints; composite indexes may be needed |
+| `src/components/StockTransfers.jsx:79-103` | `stock_transfers` | Optional shop-filter equality; optional `createdAt` lower/upper bounds; `orderBy(createdAt desc)`, cursor and page limit | Super-admin only | Allowed; composite indexes may be needed |
 | `src/components/Shops.jsx:65-66,90-91` | `shops`, `users` | Shops `orderBy(name)` and unfiltered users list | Super-admin | Allowed only for super-admin |
 | `src/components/Shops.jsx:182-213` | `shops`, `shop_directory` | Shop create/update and directory upsert in one batch; may clear previous main flags | Super-admin | Allowed if paired and within the rule access budget |
 | `src/components/Shops.jsx:241-267` | `users/{uid}` | Super-admin updates role/shopId to assign/remove shop admin | Super-admin | Allowed for another user; cannot alter own role/shopId |
@@ -962,7 +949,7 @@ Rules access-call limits are 10 document access calls per individual operation a
 | Initializer verification | 1 products query + 1 full `shop_stock` query | No write-rule evaluation | Reads all returned product and stock documents; super-admin only |
 | Set-main-shop batch | Up to 9 shop/directory pairs = 18 writes | At most 19: up to two distinct after-state paths per pair plus shared user path | UI rejects more than 9 pairs before writing |
 | Stock adjustment (legacy caller) | Current code batches one product update + one movement create | Current payload does not satisfy the linked stock rule | Denied; no `shop_stock` write is issued |
-| Stock transfer transaction | 2 stock reads; 2 stock writes + 1 transfer + 2 movement writes | About 9 unique rule paths (two shops, actor, product, two stock rows, two movements, transfer) | Under the 20-call transaction limit; confirm in emulator before publication |
+| Stock transfer transaction (super-admin only) | 2 stock reads; 2 stock writes + 1 transfer + 2 movement writes | About 9 unique rule paths (two shops, actor, product, two stock rows, two movements, transfer) | Under the 20-call transaction limit; confirm in emulator before publication |
 | POS sale transaction (legacy caller) | Reads one product per distinct cart item; writes product updates + one order | Current payload omits required multi-shop linkage | Denied; migrate POS to per-shop stock and linked sale records before enabling |
 | Offer banner transaction | One query for `showInBanner==true`, then reads matching docs and optional target; writes cleared offers + selected offer | Authorization reads are shared user/shop paths; client transaction reads/writes scale with existing banner docs | Expected one active banner; there is no query/transaction cap in current client code |
 
@@ -975,13 +962,13 @@ Run only in a non-production project after publishing the reviewed rules. The tw
 1. As super-admin, open **Admin -> Initialize Stock**, select the active main shop, and load the preview. Check that the summary says at most 5 product pairs / 10 writes per batch and estimates no more than 17 rules access calls. Read-only preflight cannot prove write authorization; the first atomic commit is the definitive check.
 2. Pause POS at all shops, confirm the preview, and run initialization. Verify each created `${shopId}__${productId}` stock row has a paired `initial_stock` movement with the same operation ID, including zero-stock products. Check final product totals against summed shop-stock quantities.
 3. Rerun initialization. Existing stock IDs must be skipped and not overwritten. Use a test dataset of 11 products to verify batches of 5, 5, and 1 (10, 10, and 2 writes).
-4. As a stock-only admin, open Products and inspect one product. Confirm stock history and transfers load, and the stock query is constrained to that admin's shop. In Network tools, verify no collection-wide or other-shop stock query occurs.
+4. As a stock-only admin, open Products and inspect one product. Confirm stock history loads and the stock query is constrained to that admin's shop. Confirm the transfer panel and transfer page are unavailable. In Network tools, verify no collection-wide or other-shop stock query occurs.
 5. As a product-only admin, open Products. Confirm stock columns, stock history, and transfer panel are absent, while product edit is available. Confirm no request to `shop_stock` occurs. Delete and Add Product controls must be hidden unless permitted.
 6. As super-admin, use Print with All shops and then one shop. Verify the print rows and shop selector match the chosen scope. As each shop admin, verify the shop is fixed and only its stock is included.
 7. Print grouped by gender then category with enough rows to span pages; confirm the table header repeats, rows do not split, headings are not orphaned, and optional top-level page breaks work. Also test name-only printing.
-8. Attempt a fractional transfer and a transfer from a destination-only account; both must be rejected. As the source shop admin, run a valid transfer and verify two stock rows, one transfer, and two matching movements in one transaction. Sign in as the other shop's stock admin and verify only its inbound history appears.
+8. As a shop admin, verify the transfer page and product transfer panel are unavailable and no transfer or foreign-shop stock request is sent. As super-admin, run a valid transfer and verify two stock rows, one transfer, and two matching movements in one transaction. A fractional transfer must be rejected.
 
-Steps 4-6 require distinct shop-admin accounts for product-only, stock-only, and cross-shop visibility checks. A successful transfer itself requires only the source admin; a second account is needed to verify the destination view.
+Steps 4-6 require distinct shop-admin accounts for product-only and stock-only permission checks. Transfer verification requires a super-admin; shop admins are no longer allowed to transfer stock or read transfer history.
 
 ## Composite indexes - Firebase Console steps
 
@@ -1008,7 +995,7 @@ Use test identities and documents in a non-production project. For transaction-l
 | `shops` | Super-admin creates/updates valid shop and paired directory document in one batch | Allow |
 | `shops` | Shop admin gets assigned active shop; gets another shop or lists shops | Allow own get; deny other get/list |
 | `shop_directory` | Super-admin lists/updates matching directory entry; edit-stock admin queries `active==true` ordered by name | Allow |
-| `shop_directory` | Unauthenticated or non-stock shop admin reads; any shop admin writes | Deny |
+| `shop_directory` | Unauthenticated or shop admin without `editStock` reads; any shop admin writes | Deny |
 | `products` | Guest gets/lists products; editProduct admin changes product description/price/category | Allow |
 | `products` | Product-only admin changes `stockQuantity`/`inStock`; non-admin writes; shop admin deletes | Deny |
 | `products` | New product has zero `stockQuantity` and `inStock:false`; editProduct permission and permitted field set | Allow |
@@ -1017,12 +1004,14 @@ Use test identities and documents in a non-production project. For transaction-l
 | `shop_stock` | Super-admin creates migration stock without movement, for inactive/non-main shop, or with a mismatched movement ID/quantity | Deny |
 | `shop_stock` | Shop admin with `editStock` lists `where("shopId","==",ownShopId)` | Allow |
 | `shop_stock` | Shop admin lists another shop or uses unfiltered collection query; admin without `editStock` gets stock | Deny |
-| `shop_stock` | Edit-stock shop admin exact-gets a known destination record for transfer | Allow; documented known-ID read exposure |
+| `shop_stock` | Edit-stock shop admin exact-gets stock for own shop | Allow |
+| `shop_stock` | Edit-stock shop admin exact-gets another shop's stock, including a transfer destination | Deny |
 | `stock_movements` | **Exact failing-write regression:** super-admin creates `stock_movements/{movementId}` with `type:"initial_stock"`, matching `shop_stock`, `operationId==movementId`, `previousQty:0`, `newQty==change`, unchanged product totals, active `isMain` shop and valid `shopName` | Allow |
 | `stock_movements` | Non-super-admin creates `initial_stock`; initial movement lacks paired stock; any actor updates/deletes movement | Deny |
-| `stock_movements` | Shop stock editor creates adjustment/sale/transfer movement without linked companion records or reads another shop's movement | Deny |
-| `stock_transfers` | Source-shop edit-stock admin creates a valid transaction with source/destination stock and two matching movements; destination shop admin reads inbound record | Allow |
-| `stock_transfers` | Destination-only shop admin creates transfer; fractional quantity; wrong shop, names, before/after, or movement IDs; update/delete | Deny |
+| `stock_movements` | Shop stock editor creates a transfer movement, omits linked companion records, or reads another shop's movement | Deny |
+| `stock_movements` | Super-admin creates transfer movements paired with the transfer and both stock writes | Allow |
+| `stock_transfers` | Super-admin creates a valid transaction with source/destination stock and two matching movements; super-admin reads transfer | Allow |
+| `stock_transfers` | Any shop admin creates or reads transfer; fractional quantity; wrong shop, names, before/after, or movement IDs; update/delete | Deny |
 | `pos_customers` | Shop admin creates/updates/list-queries own shop customer using ID `${shopId}__${phone}` and normalized `07/01` phone | Allow |
 | `pos_customers` | Shop admin reads/writes another shop; customer/guest writes; malformed phone or mismatched ID | Deny |
 | `orders` | Guest creates non-POS order with `userId:"guest"`; signed-in customer creates with own UID | Allow |

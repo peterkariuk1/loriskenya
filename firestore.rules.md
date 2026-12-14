@@ -209,3 +209,21 @@ service cloud.firestore {
 - `inStock` is now derived from global product total; product upload/edit no longer presents it as an independently writable attribute.
 
 Until those gaps are closed and the emulator test plan passes, treat this ruleset as a review candidate only.
+
+## Additional stock-read scoping for the Products print feature
+
+The current `firestore.rules` draft's `canReadStock()` and `canListStock()` helpers grant any shop admin with `editStock` access to other shops' `shop_stock` documents. That is broader than the print feature's permission model. Do not edit `firestore.rules` as part of this feature; publish the following replacement helper bodies yourself when updating the rules:
+
+```firestore
+function canReadStock() {
+  return isSuperAdmin()
+    || (isShopAdmin() && resource.data.shopId == currentShopId());
+}
+
+function canListStock() {
+  return isSuperAdmin()
+    || (isShopAdmin() && resource.data.shopId == currentShopId());
+}
+```
+
+Rules Playground cases: an `editStock` shop admin's `shop_stock` query with `where("shopId", "==", theirShopId)` is allowed; the same query for a different shop and an unfiltered collection query are denied. A direct get of another shop's stock document is denied. A super-admin may query all `shop_stock` documents and get a document from any shop. Do not deploy the print feature with the broader helper behavior if shop-admin stock isolation is required.

@@ -165,6 +165,34 @@
   background-color: rgba(255, 255, 255, 0.2);
 }
 
+.sidebar-nav li.locked button {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.admin-tab-lock {
+  margin-left: auto;
+}
+
+.admin-locked-page {
+  align-items: center;
+  background: var(--color-surface-primary, #fff);
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-radius: 8px;
+  color: var(--color-text-secondary, #667085);
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  margin: 24px auto;
+  max-width: 720px;
+  min-height: 180px;
+  padding: 24px;
+  text-align: center;
+}
+
+.admin-locked-page p {
+  margin: 0;
+}
+
 /* Dropdown menu */
 .dropdown-toggle {
   position: relative;

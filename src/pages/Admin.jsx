@@ -6,7 +6,7 @@ import { signOut } from "firebase/auth";
 import {
   FiMenu, FiX, FiHome, FiShoppingBag, FiUsers, FiPackage,
   FiLogOut, FiChevronLeft, FiChevronRight,
-  FiList, FiLoader, FiTag, FiSettings
+  FiList, FiLoader, FiTag, FiSettings, FiLock
 } from "react-icons/fi";
 import logoImage from "../assets/lorislogo.png";
 import AdminOrders from "../components/AdminOrders";
@@ -19,7 +19,7 @@ import AdminOffers from "../components/AdminOffers";
 import Dashboard from "../components/Dashboard";
 import Shops from "../components/Shops.jsx";
 import { useAdminAuth } from "../context/adminAuth.js";
-import { isShopAdmin, isSuperAdmin } from "../utils/adminAccess.js";
+import { canAccessPage, isShopAdmin, isSuperAdmin } from "../utils/adminAccess.js";
 
 const Admin = () => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -76,8 +76,19 @@ const Admin = () => {
     }
   };
 
+  const isLocked = (page) => !canAccessPage(profile, shop, page);
+
   // Render the appropriate content based on active tab and subtab
   const renderContent = () => {
+    if (isLocked(activeTab)) {
+      return (
+        <section className="admin-locked-page" role="status">
+          <FiLock size={24} aria-hidden="true" />
+          <p>You don't have access to this page. Please contact your super admin.</p>
+        </section>
+      );
+    }
+
     switch (activeTab) {
       case "dashboard":
         return <Dashboard onNavigateToTab={handleTabChange} />;
@@ -153,10 +164,11 @@ const Admin = () => {
           {/* Navigation */}
           <div className="sidebar-nav">
             <ul>
-              <li className={activeTab === "dashboard" ? "active" : ""}>
-                <button onClick={() => handleTabChange("dashboard")}>
+              <li className={`${activeTab === "dashboard" ? "active" : ""} ${isLocked("dashboard") ? "locked" : ""}`}>
+                <button onClick={() => handleTabChange("dashboard")} aria-label={`Dashboard${isLocked("dashboard") ? " (locked)" : ""}`}>
                   <FiHome size={18} />
                   <span>Dashboard</span>
+                  {isLocked("dashboard") && <FiLock className="admin-tab-lock" size={14} aria-hidden="true" />}
                 </button>
               </li>
               {isSuperAdmin(profile) && (
@@ -167,45 +179,53 @@ const Admin = () => {
                   </button>
                 </li>
               )}
-              <li className={activeTab === "orders" ? "active" : ""}>
-                <button onClick={() => handleTabChange("orders")}>
+              <li className={`${activeTab === "orders" ? "active" : ""} ${isLocked("orders") ? "locked" : ""}`}>
+                <button onClick={() => handleTabChange("orders")} aria-label={`Orders${isLocked("orders") ? " (locked)" : ""}`}>
                   <FiShoppingBag size={18} />
                   <span>Orders</span>
+                  {isLocked("orders") && <FiLock className="admin-tab-lock" size={14} aria-hidden="true" />}
                 </button>
               </li>
-              <li className={activeTab === "sales" ? "active" : ""}>
-                <button onClick={() => handleTabChange("sales")}>
+              <li className={`${activeTab === "sales" ? "active" : ""} ${isLocked("sales") ? "locked" : ""}`}>
+                <button onClick={() => handleTabChange("sales")} aria-label={`Sales / POS${isLocked("sales") ? " (locked)" : ""}`}>
                   <FiShoppingBag size={18} />
                   <span>Sales / POS</span>
-                </button>
-              </li>
-              <li className={activeTab === "all-sales" ? "active" : ""}>
-                <button onClick={() => handleTabChange("all-sales")}>
-                  <FiList size={18} />
-                  <span>All Sales</span>
+                  {isLocked("sales") && <FiLock className="admin-tab-lock" size={14} aria-hidden="true" />}
                 </button>
               </li>
 
-              <li className={activeTab === "products" ? "active" : ""}>
+              <li className={`${activeTab === "all-sales" ? "active" : ""} ${isLocked("all-sales") ? "locked" : ""}`}>
+                <button onClick={() => handleTabChange("all-sales")} aria-label={`All Sales${isLocked("all-sales") ? " (locked)" : ""}`}>
+                  <FiList size={18} />
+                  <span>All Sales</span>
+                  {isLocked("all-sales") && <FiLock className="admin-tab-lock" size={14} aria-hidden="true" />}
+                </button>
+              </li>
+
+              <li className={`${activeTab === "products" ? "active" : ""} ${isLocked("products") ? "locked" : ""}`}>
                 <button
                   onClick={() => handleTabChange("products")}
+                  aria-label={`Products${isLocked("products") ? " (locked)" : ""}`}
                 >
                   <FiPackage size={18} />
                   <span>Products</span>
+                  {isLocked("products") && <FiLock className="admin-tab-lock" size={14} aria-hidden="true" />}
                 </button>
               </li>
 
-              <li className={activeTab === "offers" ? "active" : ""}>
-                <button onClick={() => handleTabChange("offers")}>
+              <li className={`${activeTab === "offers" ? "active" : ""} ${isLocked("offers") ? "locked" : ""}`}>
+                <button onClick={() => handleTabChange("offers")} aria-label={`Offers${isLocked("offers") ? " (locked)" : ""}`}>
                   <FiTag size={18} />
                   <span>Offers</span>
+                  {isLocked("offers") && <FiLock className="admin-tab-lock" size={14} aria-hidden="true" />}
                 </button>
               </li>
 
-              <li className={activeTab === "customers" ? "active" : ""}>
-                <button onClick={() => handleTabChange("customers")}>
+              <li className={`${activeTab === "customers" ? "active" : ""} ${isLocked("customers") ? "locked" : ""}`}>
+                <button onClick={() => handleTabChange("customers")} aria-label={`Customers${isLocked("customers") ? " (locked)" : ""}`}>
                   <FiUsers size={18} />
                   <span>Customers</span>
+                  {isLocked("customers") && <FiLock className="admin-tab-lock" size={14} aria-hidden="true" />}
                 </button>
               </li>
             </ul>

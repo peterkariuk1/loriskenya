@@ -361,7 +361,7 @@ service cloud.firestore {
       let productRef = productPath(movement.productId);
       return isSuperAdmin()
         && movement.operationId == movementId
-        && movement.previousQty is int
+        && movement.previousQty is number
         && movement.previousQty > 0
         && movement.newQty == 0
         && movement.change == 0 - movement.previousQty
@@ -385,7 +385,7 @@ service cloud.firestore {
 
     function validStockResetAfter(shopId, productId, previousQty, data) {
       return isSuperAdmin()
-        && previousQty is int
+        && previousQty is number
         && previousQty > 0
         && data.quantity == 0
         && data.lastOperationType == "stock_reset"
@@ -1094,7 +1094,10 @@ service cloud.firestore {
         return isSuperAdmin()
           || (isShopAdmin()
             && hasProductPermission("editStock")
-            && stockId.matches("^" + currentShopId() + "__.+$"));
+            && (
+              resource.data.get("shopId", "") == currentShopId()
+              || stockId.matches("^" + currentShopId() + "__.+$")
+            ));
       }
 
       function canListStock() {

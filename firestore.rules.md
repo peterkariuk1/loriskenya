@@ -370,7 +370,7 @@ service cloud.firestore {
       let productRef = productPath(movement.productId);
       return isSuperAdmin()
         && movement.operationId == movementId
-        && movement.previousQty is int
+        && movement.previousQty is number
         && movement.previousQty > 0
         && movement.newQty == 0
         && movement.change == 0 - movement.previousQty
@@ -394,7 +394,7 @@ service cloud.firestore {
 
     function validStockResetAfter(shopId, productId, previousQty, data) {
       return isSuperAdmin()
-        && previousQty is int
+        && previousQty is number
         && previousQty > 0
         && data.quantity == 0
         && data.lastOperationType == "stock_reset"
@@ -1103,7 +1103,10 @@ service cloud.firestore {
         return isSuperAdmin()
           || (isShopAdmin()
             && hasProductPermission("editStock")
-            && stockId.matches("^" + currentShopId() + "__.+$"));
+            && (
+              resource.data.get("shopId", "") == currentShopId()
+              || stockId.matches("^" + currentShopId() + "__.+$")
+            ));
       }
 
       function canListStock() {
@@ -1265,7 +1268,7 @@ For these cases, authenticate as a super admin and prepare an atomic transaction
 | Super admin | transaction update + create movement | Same paths | Movement quantity, ID, shop, or product does not match the stock row | Deny |
 | Super admin | create reset movement only | `/stock_movements/{movementId}` | No corresponding `getAfter` zeroed stock row | Deny |
 
-A one-product add/remove transaction performs **2 client reads** (`products/{productId}` and the deterministic shop stock document) and **3 writes** (product aggregate, shop stock, movement). It is a transaction, not a batch. Rule checks validate the product, stock, movement, shop, and user records; repeated rule document lookups are subject to Firestore's per-request caching and access-call limits. No composite index is required for these direct document reads/writes.
+A one-product add/remove transaction performs **2 client reads** (`products/{productId}` and the deterministic shop stock document) and **3 writes** (product aggregate, shop stock, movement). It is a transaction, not a batch. Existing stock-document gets are allowed by their stored `shopId`; gets for missing zero-stock rows are authorized by the deterministic shop-prefixed ID. Rule checks validate the product, stock, movement, shop, and user records; repeated rule document lookups are subject to Firestore's per-request caching and access-call limits. No composite index is required for these direct document reads/writes.
 
 ### Composite indexes and Firebase Console steps
 

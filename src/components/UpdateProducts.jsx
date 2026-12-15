@@ -500,6 +500,7 @@ function UpdateProducts({ onAddProduct, actor }) {
     const change = stockForm.type === 'Restock/Add' ? amount : -amount;
     setMovementSaving(true);
     setMovementSaveError('');
+    let operationStage = 'reading the product and shop stock';
     try {
       const uid = auth.currentUser?.uid;
       if (!uid) throw new Error('Your sign-in session could not be verified.');
@@ -524,6 +525,7 @@ function UpdateProducts({ onAddProduct, actor }) {
         if (previousQty !== stockConfirmation?.changes[0]?.before) {
           throw new Error('Shop stock changed after review. Reload the product and review the adjustment again.');
         }
+        operationStage = 'validating and committing the stock, product total, and movement';
         const timestamp = serverTimestamp();
         const applyAdjustment = change > 0 ? applyStockAddInTransaction : applyStockRemovalInTransaction;
         const stockPlan = applyAdjustment(transaction, {
@@ -591,6 +593,12 @@ function UpdateProducts({ onAddProduct, actor }) {
       }, ...current]);
       setStockForm({ type: 'Restock/Add', amount: '', note: '' });
       return `Updated ${selectedProduct.name} at ${shopName}: ${result.previousQty} → ${result.newQty} units.`;
+    } catch (error) {
+      const contextualError = new Error(
+        `${error.message || 'The stock operation was rejected.'} Failed while ${operationStage}.`,
+      );
+      contextualError.code = error.code || 'unknown-error';
+      throw contextualError;
     } finally {
       setMovementSaving(false);
     }

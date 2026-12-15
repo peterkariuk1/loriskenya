@@ -389,11 +389,13 @@ function InitializeShopStock({ actor }) {
       };
       setResetResult(completed);
       if (failedChange) {
-        throw new Error(
+        const resetError = new Error(
           `Reset stopped at ${failedChange.change.productName} in ${failedChange.change.shopName} `
           + `(${failedChange.error.code || failedChange.error.message}). ${resetRecords} records were reset; `
           + `product aggregates were reconciled after the partial reset. Review and reload the preview before retrying.`,
         );
+        resetError.code = failedChange.error.code || "unknown-error";
+        throw resetError;
       }
       setResetPreview(null);
       return `Set ${resetRecords} stock records (${resetUnits.toLocaleString()} units) to zero. `

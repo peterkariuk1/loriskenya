@@ -93,6 +93,7 @@ function Sales({ actor }) {
   const salesPageRef = useRef(null);
   const saleOperationRef = useRef(null);
   const superAdmin = isSuperAdmin(actor?.profile);
+  const canManageCustomers = superAdmin || actor?.shop?.permissions?.customers === true;
   const inventoryActor = useMemo(() => ({
     profile: actor?.profile,
     shop: actor?.shop,
@@ -127,7 +128,7 @@ function Sales({ actor }) {
         || (superAdmin ? nextShops.find((shop) => shop.isMain)?.id || nextShops[0]?.id : "");
       const [productSnapshot, customerSnapshot, stockSnapshot] = await Promise.all([
         getDocs(query(collection(db, "products"), orderBy("name"))),
-        shopId
+        shopId && canManageCustomers
           ? getDocs(query(collection(db, "pos_customers"), where("shopId", "==", shopId)))
           : Promise.resolve(null),
         shopId
@@ -159,7 +160,7 @@ function Sales({ actor }) {
     } finally {
       setDataLoading(false);
     }
-  }, [actor?.shop, inventoryActor, superAdmin]);
+  }, [actor?.shop, canManageCustomers, inventoryActor, superAdmin]);
 
   useEffect(() => {
     loadData("");
@@ -257,6 +258,10 @@ function Sales({ actor }) {
   };
 
   const registerCustomer = async () => {
+    if (!canManageCustomers) {
+      setMessage({ type: "error", text: "Your shop does not have permission to manage customer records." });
+      return;
+    }
     const normalizedPhone = normalizeKenyanPhone(phone, { allowInternational: false });
     if (!normalizedPhone) {
       setMessage({ type: "error", text: "Use exactly 10 digits starting with 07 or 01. Other formats are not accepted." });
@@ -632,8 +637,8 @@ function Sales({ actor }) {
           <h3><FiShoppingCart /> Current Sale</h3>
           <div className="customer-field"><label htmlFor="pos-phone">Customer WhatsApp / phone</label><input id="pos-phone" inputMode="numeric" maxLength={10} value={phone} onChange={handlePhoneChange} placeholder="Use 07... or 01..." /><small>Enter exactly 10 digits starting with 07 or 01.</small>
             {matchingCustomers.length > 0 && <div className="customer-suggestions">{matchingCustomers.map((customer) => <button type="button" key={customer.id} onClick={() => selectCustomer(customer)}>{customer.firstName} {customer.secondName || customer.lastName || ""}<small>{customer.whatsappNumber || customer.phone}</small></button>)}</div>}
-            {!dataLoading && !dataError && customers.length === 0 && <small>No customers yet for {shops.find((shop) => shop.id === selectedShopId)?.name || actor?.shop?.name || "this shop"}. Add the first customer by entering their phone above.</small>}
-            {phone && !selectedCustomer && matchingCustomers.length === 0 && <div className="new-customer"><input value={newCustomerName} onChange={(event) => setNewCustomerName(event.target.value)} placeholder="Optional customer name" /><button type="button" onClick={registerCustomer}>Register customer</button><small>Or continue as a walk-in.</small></div>}
+            {canManageCustomers && !dataLoading && !dataError && customers.length === 0 && <small>No customers yet for {shops.find((shop) => shop.id === selectedShopId)?.name || actor?.shop?.name || "this shop"}. Add the first customer by entering their phone above.</small>}
+            {phone && !selectedCustomer && matchingCustomers.length === 0 && <div className="new-customer">{canManageCustomers && <><input value={newCustomerName} onChange={(event) => setNewCustomerName(event.target.value)} placeholder="Optional customer name" /><button type="button" onClick={registerCustomer}>Register customer</button></>}<small>Or continue as a walk-in.</small></div>}
           </div>
           {cart.length === 0 ? <p className="empty-sale">Add products to begin.</p> : pricing.lines.map((line) => {
             const item = cart.find((entry) => entry.key === line.key);

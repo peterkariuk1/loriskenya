@@ -1008,17 +1008,20 @@ service cloud.firestore {
           && data.updatedAt is timestamp;
       }
 
-      allow get, list: if isSuperAdmin()
-        || (isShopAdmin() && resource.data.shopId == currentShopId());
+      allow get: if isSuperAdmin()
+        || (hasShopPermission("customers")
+          && customerId.matches("^" + currentShopId() + "__0[17][0-9]{8}$"));
+      allow list: if isSuperAdmin()
+        || (hasShopPermission("customers") && resource.data.shopId == currentShopId());
       allow create: if (
           isSuperAdmin()
-          || (isShopAdmin() && request.resource.data.shopId == currentShopId())
+          || (hasShopPermission("customers") && request.resource.data.shopId == currentShopId())
         )
         && validCustomerData(request.resource.data, request.resource.data.shopId)
         && request.resource.data.createdBy == request.auth.uid;
       allow update: if (
           isSuperAdmin()
-          || (isShopAdmin() && resource.data.shopId == currentShopId())
+          || (hasShopPermission("customers") && resource.data.shopId == currentShopId())
         )
         && request.resource.data.shopId == resource.data.shopId
         && request.resource.data.phone == resource.data.phone

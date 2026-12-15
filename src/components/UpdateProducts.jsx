@@ -872,6 +872,7 @@ function UpdateProducts({ onAddProduct, actor }) {
                       <option value="sale">Sale</option>
                       <option value="transfer_out">Transfer out</option>
                       <option value="transfer_in">Transfer in</option>
+                      <option value="stock_reset">Stock reset</option>
                     </select>
                     <input type="search" placeholder="Search notes" value={movementSearch} onChange={(event) => setMovementSearch(event.target.value)} />
                   </div>

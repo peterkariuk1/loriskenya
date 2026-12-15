@@ -14,6 +14,11 @@ import { invalidateProductsAfterStockChange, seedShopStockInBatch } from "../dat
 import { planShopStockInitialization } from "../utils/shopStockInitialization.js";
 import { buildStockChangeSummary } from "../utils/stockConfirmation.js";
 import { getProductImage } from "../utils/productImage.js";
+import {
+  buildShopStockResetPreview,
+  reconcileStockAfterReset,
+  resetShopStockRow,
+} from "../data/shopStockReset.js";
 import StockConfirmDialog from "./StockConfirmDialog.jsx";
 import "../styles/stockTools.css";
 
@@ -37,6 +42,14 @@ function InitializeShopStock({ actor }) {
   const [progress, setProgress] = useState(null);
   const [result, setResult] = useState(null);
   const runningRef = useRef(false);
+  const [resetShopIds, setResetShopIds] = useState([]);
+  const [resetPreview, setResetPreview] = useState(null);
+  const [resetPreviewLoading, setResetPreviewLoading] = useState(false);
+  const [resetError, setResetError] = useState("");
+  const [resetConfirmation, setResetConfirmation] = useState(null);
+  const [resetRunning, setResetRunning] = useState(false);
+  const [resetProgress, setResetProgress] = useState(null);
+  const [resetResult, setResetResult] = useState(null);
 
   const loadShops = useCallback(async () => {
     setShopLoading(true);
@@ -72,6 +85,7 @@ function InitializeShopStock({ actor }) {
     [shops, selectedShopId],
   );
   const mainShop = shops.find((shop) => shop.isMain === true && shop.active === true) || null;
+  const resettableShops = shops.filter((shop) => shop.status !== "closing");
 
   const handleSetMainShop = async () => {
     if (!selectedShop || selectedShop.active !== true) return;
@@ -280,6 +294,121 @@ function InitializeShopStock({ actor }) {
     }
   };
 
+  const loadResetPreview = async () => {
+    if (!resetShopIds.length || resetPreviewLoading || resetRunning) return;
+    setResetPreviewLoading(true);
+    setResetError("");
+    setResetPreview(null);
+    setResetResult(null);
+    setResetConfirmation(null);
+    try {
+      const [productSnapshot, stockSnapshot] = await Promise.all([
+        getDocs(collection(db, "products")),
+        getDocs(collection(db, "shop_stock")),
+      ]);
+      const products = productSnapshot.docs.map((productDoc) => ({
+        id: productDoc.id,
+        ...productDoc.data(),
+      }));
+      const shopNames = new Map(shops.map((shop) => [shop.id, shop.name || "Unknown shop"]));
+      const stockRows = stockSnapshot.docs.map((stockDoc) => ({
+        id: stockDoc.id,
+        ...stockDoc.data(),
+        shopName: shopNames.get(stockDoc.data().shopId) || "Inactive or missing shop",
+      }));
+      const plan = buildShopStockResetPreview({ products, stockRows, shopIds: resetShopIds });
+      setResetPreview({ plan, productsRead: products.length, stockRowsRead: stockRows.length });
+    } catch (error) {
+      setResetError(`Could not prepare the zero-stock preview (${error.code || error.message || "unknown error"}).`);
+    } finally {
+      setResetPreviewLoading(false);
+    }
+  };
+
+  const startResetReview = () => {
+    if (!resetPreview) return;
+    const sampleChanges = resetPreview.plan.changes.slice(0, 25).map((change) => ({
+      productId: change.productId,
+      productName: change.productName,
+      productImage: change.productImage || getProductImage({ id: change.productId, name: change.productName }),
+      shopName: change.shopName,
+      before: change.quantity,
+      after: 0,
+    }));
+    const shopNames = resetShopIds
+      .map((shopId) => shops.find((shop) => shop.id === shopId)?.name || shopId)
+      .join(", ");
+    setResetConfirmation(buildStockChangeSummary({
+      type: "shop_deletion",
+      title: `ZERO STOCK: ${resetPreview.plan.stockRecordsToZero} records across ${resetShopIds.length} shops`,
+      changes: sampleChanges,
+      note: `DANGER: This will permanently set ${resetPreview.plan.unitsToZero.toLocaleString()} units to zero in: ${shopNames}. Product aggregate quantities will then be recalculated from all shop stock, including shops outside this selection. This cannot be undone automatically. Review the preview and ensure no active sales or transfers are running. ${resetPreview.plan.changes.length > 25 ? `The dialog shows 25 of ${resetPreview.plan.changes.length} affected records; the preview above has the full counts.` : ""}`,
+      actorName: actor?.firebaseUser?.displayName
+        || actor?.profile?.name
+        || actor?.profile?.email
+        || auth.currentUser?.email
+        || "Super admin",
+      requiresAcknowledgement: true,
+      acknowledgementLabel: "I understand this will zero the selected shop stock and have reviewed the full preview.",
+    }));
+  };
+
+  const runStockReset = async () => {
+    if (runningRef.current || !resetPreview || !resetShopIds.length) return;
+    runningRef.current = true;
+    setResetRunning(true);
+    setResetError("");
+    setResetResult(null);
+    setResetProgress({ processed: 0, total: resetPreview.plan.changes.length });
+
+    let resetRecords = 0;
+    let resetUnits = 0;
+    let failedChange = null;
+    try {
+      for (let index = 0; index < resetPreview.plan.changes.length; index += 1) {
+        const change = resetPreview.plan.changes[index];
+        try {
+          const outcome = await resetShopStockRow(change);
+          if (!outcome.skipped) {
+            resetRecords += 1;
+            resetUnits += outcome.quantity;
+          }
+        } catch (error) {
+          failedChange = { change, error };
+          break;
+        }
+        setResetProgress({ processed: index + 1, total: resetPreview.plan.changes.length });
+      }
+
+      const reconciliation = await reconcileStockAfterReset();
+      const completed = {
+        resetRecords,
+        resetUnits,
+        failedChange,
+        reconciliation,
+      };
+      setResetResult(completed);
+      if (failedChange) {
+        throw new Error(
+          `Reset stopped at ${failedChange.change.productName} in ${failedChange.change.shopName} `
+          + `(${failedChange.error.code || failedChange.error.message}). ${resetRecords} records were reset; `
+          + `product aggregates were reconciled after the partial reset. Review and reload the preview before retrying.`,
+        );
+      }
+      setResetPreview(null);
+      return `Set ${resetRecords} stock records (${resetUnits.toLocaleString()} units) to zero. `
+        + `Updated ${reconciliation.writes} product aggregates; remaining mismatches: ${reconciliation.remainingMismatches}.`;
+    } catch (error) {
+      if (!failedChange) {
+        setResetError(`Stock rows were reset, but aggregate reconciliation failed (${error.code || error.message || "unknown error"}). Reload the preview before retrying.`);
+      }
+      throw error;
+    } finally {
+      runningRef.current = false;
+      setResetRunning(false);
+    }
+  };
+
   if (!isSuperAdmin(actor?.profile)) {
     return <p className="stock-tool-message" role="alert">This temporary tool is available to the super admin only.</p>;
   }
@@ -329,7 +458,7 @@ function InitializeShopStock({ actor }) {
               <p>
                 No active main-shop flag is set for this shop. Set <strong>{selectedShop.name}</strong> as the main shop before continuing.
               </p>
-              <button type="button" className="stock-tool-button" onClick={handleSetMainShop} disabled={shopLoading}>
+              <button type="button" className="stock-tool-button" onClick={handleSetMainShop} disabled={shopLoading || running || resetRunning}>
                 Set as main shop
               </button>
             </div>
@@ -341,7 +470,7 @@ function InitializeShopStock({ actor }) {
               type="button"
               className="stock-tool-button"
               onClick={loadPreview}
-              disabled={!selectedShop || selectedShop.active !== true || selectedShop.isMain !== true || previewLoading || running}
+              disabled={!selectedShop || selectedShop.active !== true || selectedShop.isMain !== true || previewLoading || running || resetRunning}
             >
               {previewLoading ? "Loading preview…" : "Load initialization preview"}
             </button>
@@ -408,7 +537,7 @@ function InitializeShopStock({ actor }) {
                     acknowledgementLabel: "I have paused POS sales at all shops and reviewed this migration preview.",
                   }));
                 }}
-                disabled={running || preview.plan.creates.length === 0}
+                disabled={running || resetRunning || preview.plan.creates.length === 0}
               >
                 {running ? "Initializing…" : "Review and initialize stock"}
               </button>
@@ -456,6 +585,134 @@ function InitializeShopStock({ actor }) {
           )}
         </section>
       )}
+      <section className="stock-tool-panel stock-reset-panel">
+        <header className="stock-tool-section-heading">
+          <p className="stock-tool-eyebrow">Destructive test tool</p>
+          <h2>Re-initialize selected shop stock to zero</h2>
+          <p>Select one, several, or all eligible shops. This writes an audit movement for every nonzero stock record, then recalculates product totals from all shop stock records.</p>
+        </header>
+        <div className="stock-reset-danger-banner" role="alert">
+          <strong>Warning: this permanently removes the selected shops’ stock quantities.</strong>
+          <span>Pause sales and transfers before proceeding. The preview is read-only; no changes happen until you review and confirm the second warning.</span>
+        </div>
+        {resettableShops.length > 0 && (
+          <div className="stock-reset-shop-picker">
+            <div className="stock-reset-shop-actions">
+              <strong>Shops to reset</strong>
+              <button
+                type="button"
+                className="stock-tool-secondary"
+                onClick={() => {
+                  setResetShopIds(resetShopIds.length === resettableShops.length ? [] : resettableShops.map((shop) => shop.id));
+                  setResetPreview(null);
+                  setResetResult(null);
+                }}
+                disabled={resetRunning || resetPreviewLoading}
+              >
+                {resetShopIds.length === resettableShops.length ? "Clear selection" : "Select all shops"}
+              </button>
+            </div>
+            <div className="stock-reset-shop-list">
+              {resettableShops.map((shop) => (
+                <label key={shop.id} className="stock-reset-shop-option">
+                  <input
+                    type="checkbox"
+                    checked={resetShopIds.includes(shop.id)}
+                    disabled={resetRunning || resetPreviewLoading}
+                    onChange={(event) => {
+                      setResetShopIds((current) => event.target.checked
+                        ? [...new Set([...current, shop.id])]
+                        : current.filter((id) => id !== shop.id));
+                      setResetPreview(null);
+                      setResetResult(null);
+                    }}
+                  />
+                  <span>{shop.name}{shop.active ? "" : " · Inactive"}</span>
+                </label>
+              ))}
+            </div>
+            <small>Shops currently closing are excluded so a stock reset cannot interrupt shop deletion.</small>
+          </div>
+        )}
+        {resetError && <p className="stock-tool-message stock-tool-error" role="alert">{resetError}</p>}
+        <div className="stock-tool-actions">
+          <button
+            type="button"
+            className="stock-tool-button stock-tool-danger"
+            onClick={loadResetPreview}
+            disabled={!resetShopIds.length || resetPreviewLoading || resetRunning}
+          >
+            {resetPreviewLoading ? "Loading zero-stock preview…" : "Preview zero-stock reset"}
+          </button>
+        </div>
+        {resetPreview && (
+          <div className="stock-tool-preview">
+            <h3>Reset preview — review before confirming</h3>
+            <ul>
+              <li>Selected shops: {resetShopIds.map((id) => shops.find((shop) => shop.id === id)?.name || id).join(", ")}</li>
+              <li>Nonzero stock records to set to zero: {resetPreview.plan.stockRecordsToZero.toLocaleString()}</li>
+              <li>Units to remove: {resetPreview.plan.unitsToZero.toLocaleString()}</li>
+              <li>Units that will remain in shops outside this selection (including shops closing): {resetPreview.plan.unitsRemaining.toLocaleString()}</li>
+              <li>Products with selected-shop stock: {resetPreview.plan.productsAffected.toLocaleString()}</li>
+              <li>Product aggregates that will be corrected after reset: {resetPreview.plan.aggregateChanges.length.toLocaleString()}</li>
+              <li>Orphan stock rows in selection: {resetPreview.plan.orphanRecords.length.toLocaleString()}</li>
+              <li>Catalog scan: {resetPreview.productsRead.toLocaleString()} products and {resetPreview.stockRowsRead.toLocaleString()} shop stock records.</li>
+            </ul>
+            {resetPreview.plan.changes.length === 0 && resetPreview.plan.aggregateChanges.length === 0 && (
+              <p className="stock-tool-help">All selected shop quantities and product aggregates are already zero or reconciled. Confirming will make no writes.</p>
+            )}
+            {resetPreview.plan.changes.length > 0 && (
+              <details className="stock-reset-details">
+                <summary>Stock records that will be zeroed ({resetPreview.plan.changes.length})</summary>
+                <ul>{resetPreview.plan.changes.slice(0, 100).map((change) => (
+                  <li key={change.stockId}>
+                    {change.shopName} — {change.productName}: {change.quantity} → 0 units
+                    {!change.hasProduct && " (orphan stock row; no product catalog record)"}
+                  </li>
+                ))}</ul>
+                {resetPreview.plan.changes.length > 100 && <small>Showing 100 of {resetPreview.plan.changes.length} records; the confirmation summary includes the total.</small>}
+              </details>
+            )}
+            {resetPreview.plan.aggregateChanges.length > 0 && (
+              <details className="stock-reset-details">
+                <summary>Product aggregate changes after reset ({resetPreview.plan.aggregateChanges.length})</summary>
+                <ul>{resetPreview.plan.aggregateChanges.slice(0, 100).map((item) => (
+                  <li key={item.productId}>
+                    {item.productName}: aggregate {item.currentAggregate ?? "missing"} → {item.computedAfterReset}
+                  </li>
+                ))}</ul>
+                {resetPreview.plan.aggregateChanges.length > 100 && <small>Showing 100 of {resetPreview.plan.aggregateChanges.length} aggregate corrections.</small>}
+              </details>
+            )}
+            <button
+              type="button"
+              className="stock-tool-button stock-tool-danger"
+              onClick={startResetReview}
+              disabled={resetRunning || (resetPreview.plan.changes.length === 0 && resetPreview.plan.aggregateChanges.length === 0)}
+            >
+              Review strict zero-stock warning
+            </button>
+          </div>
+        )}
+        {resetProgress && resetRunning && (
+          <div className="stock-tool-progress" role="status" aria-live="polite">
+            <strong>Reset {resetProgress.processed} / {resetProgress.total} stock records</strong>
+            <progress max={Math.max(resetProgress.total, 1)} value={resetProgress.processed} />
+          </div>
+        )}
+        {resetResult && (
+          <div className={`stock-tool-result ${resetResult.failedChange || resetResult.reconciliation.remainingMismatches ? "stock-tool-warning" : ""}`} role="status">
+            <h3>Zero-stock reset result</h3>
+            <ul>
+              <li>Stock records set to zero: {resetResult.resetRecords}</li>
+              <li>Units removed: {resetResult.resetUnits.toLocaleString()}</li>
+              <li>Product aggregate documents reconciled: {resetResult.reconciliation.writes} in {resetResult.reconciliation.batchCount} batches of at most 400 writes.</li>
+              <li>Remaining aggregate mismatches: {resetResult.reconciliation.remainingMismatches}</li>
+              <li>Orphan stock rows retained for review: {resetResult.reconciliation.orphanRows}</li>
+            </ul>
+          </div>
+        )}
+      </section>
       {confirmation && (
         <StockConfirmDialog
           summary={confirmation}
@@ -465,6 +722,17 @@ function InitializeShopStock({ actor }) {
             loadPreview();
           }}
           onConfirm={runInitialization}
+        />
+      )}
+      {resetConfirmation && (
+        <StockConfirmDialog
+          summary={resetConfirmation}
+          onCancel={() => setResetConfirmation(null)}
+          onRetry={() => {
+            setResetConfirmation(null);
+            loadResetPreview();
+          }}
+          onConfirm={runStockReset}
         />
       )}
     </section>

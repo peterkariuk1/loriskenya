@@ -351,6 +351,58 @@ service cloud.firestore {
         && getAfter(movementPath(movementId)).data.change == afterQty - beforeQty;
     }
 
+    function stockResetMovementAfterMatches(movementId, shopId, productId, beforeQty) {
+      return movementId is string
+        && existsAfter(movementPath(movementId))
+        && getAfter(movementPath(movementId)).data.operationId == movementId
+        && getAfter(movementPath(movementId)).data.type == "stock_reset"
+        && getAfter(movementPath(movementId)).data.shopId == shopId
+        && getAfter(movementPath(movementId)).data.productId == productId
+        && getAfter(movementPath(movementId)).data.previousQty == beforeQty
+        && getAfter(movementPath(movementId)).data.newQty == 0
+        && getAfter(movementPath(movementId)).data.change == 0 - beforeQty
+        && getAfter(movementPath(movementId)).data.productTotalAfter
+          == getAfter(movementPath(movementId)).data.productTotalBefore;
+    }
+
+    function validStockResetMovement(movementId, movement) {
+      let stockRef = stockPath(movement.shopId, movement.productId);
+      let productRef = productPath(movement.productId);
+      return isSuperAdmin()
+        && movement.operationId == movementId
+        && movement.previousQty is int
+        && movement.previousQty > 0
+        && movement.newQty == 0
+        && movement.change == 0 - movement.previousQty
+        && movement.productTotalAfter == movement.productTotalBefore
+        && exists(shopPath(movement.shopId))
+        && existsAfter(stockRef)
+        && getAfter(stockRef).data.shopId == movement.shopId
+        && getAfter(stockRef).data.productId == movement.productId
+        && getAfter(stockRef).data.quantity == 0
+        && getAfter(stockRef).data.lastOperationType == "stock_reset"
+        && getAfter(stockRef).data.lastOperationId == movementId
+        && (
+          (exists(productRef)
+            && get(productRef).data.get("stockQuantity", 0) == movement.productTotalBefore
+            && getAfter(productRef).data.get("stockQuantity", 0) == movement.productTotalAfter)
+          || (!exists(productRef)
+            && movement.productTotalBefore == 0
+            && movement.productTotalAfter == 0)
+        );
+    }
+
+    function validStockResetAfter(shopId, productId, previousQty, data) {
+      return isSuperAdmin()
+        && previousQty is int
+        && previousQty > 0
+        && data.quantity == 0
+        && data.lastOperationType == "stock_reset"
+        && stockResetMovementAfterMatches(
+          data.lastOperationId, shopId, productId, previousQty
+        );
+    }
+
     function initialStockMovementAfterMatches(movementId, shopId, productId, quantity) {
       return movementId is string
         && existsAfter(movementPath(movementId))
@@ -461,6 +513,8 @@ service cloud.firestore {
           (data.lastOperationType == "adjustment"
             && canEditStockFor(shopId)
             && adjustmentMovementAfterMatches(data.lastOperationId, shopId, productId, previousQty, data.quantity))
+          || (data.lastOperationType == "stock_reset"
+            && validStockResetAfter(shopId, productId, previousQty, data))
           ||
           (data.lastOperationType in ["transfer_out", "transfer_in"]
             && isSuperAdmin()
@@ -552,7 +606,7 @@ service cloud.firestore {
         && movement.productTotalAfter >= 0
         && movement.type in [
           "Restock/Add", "Remove/Correction", "sale", "transfer_out", "transfer_in",
-          "initial_stock", "shop_deleted_removed"
+          "initial_stock", "shop_deleted_removed", "stock_reset"
         ]
         && (!("shopName" in movement) || movement.shopName is string)
         && movement.note is string
@@ -618,12 +672,15 @@ service cloud.firestore {
       return validStockMovementData(movement)
         && (
           isActiveShop(movement.shopId)
+          || (movement.type == "stock_reset" && validStockResetMovement(movementId, movement))
           || validClosureRemovalMovement(movementId, movement)
           || validClosingShopTransferOut(movement)
         )
         && (
           (movement.type == "shop_deleted_removed"
             && validClosureRemovalMovement(movementId, movement))
+          || (movement.type == "stock_reset"
+            && validStockResetMovement(movementId, movement))
           ||
           (movement.type in ["Restock/Add", "Remove/Correction"]
             && movement.operationId == movementId
@@ -1042,11 +1099,11 @@ service cloud.firestore {
     }
 
     match /shop_stock/{stockId} {
-      function canReadStock() {
+      function canReadStock(stockId) {
         return isSuperAdmin()
           || (isShopAdmin()
             && hasProductPermission("editStock")
-            && resource.data.shopId == currentShopId());
+            && stockId.matches("^" + currentShopId() + "__.+$"));
       }
 
       function canListStock() {
@@ -1094,7 +1151,7 @@ service cloud.firestore {
           );
       }
 
-      allow get: if canReadStock();
+      allow get: if canReadStock(stockId);
       allow list: if canListStock();
       allow create: if request.resource.data.shopId is string
         && request.resource.data.productId is string
@@ -1108,6 +1165,9 @@ service cloud.firestore {
         && validStockRecord(stockId, resource.data.shopId, resource.data.productId, resource.data.quantity)
         && (
           isActiveShop(resource.data.shopId)
+          || validStockResetAfter(
+            resource.data.shopId, resource.data.productId, resource.data.quantity, request.resource.data
+          )
           || validClosureStockAfter(
             resource.data.shopId, resource.data.productId, resource.data.quantity, request.resource.data
           )
@@ -1184,10 +1244,32 @@ Use an authenticated user document and active shop document in the Playground co
 | Unauthenticated user | list / create | `/pos_customers` | Any | Deny |
 
 For positive create tests, use timestamp values for both time fields and a matching active shop name; server timestamp sentinels resolve to timestamps at commit. A query without the `shopId == "shop-a"` constraint is expected to be denied to a shop admin because rules are not filters.
+### Stock adjustment read cases
+
+| Actor | Operation | Path | Body | Expected |
+| --- | --- | --- | --- | --- |
+| Active shop admin with `products.editStock == true` | get, document exists | `/shop_stock/shop-a__product-a` | Existing record belongs to `shop-a` | Allow |
+| Active shop admin with `products.editStock == true` | get, document missing (new zero-stock row) | `/shop_stock/shop-a__product-a` | — | Allow |
+| Active shop admin with `products.editStock == true` | get another shop's document | `/shop_stock/shop-b__product-a` | — | Deny |
+| Active shop admin with `products.editStock == false` | get own shop document | `/shop_stock/shop-a__product-a` | — | Deny |
+| Active shop admin with `products.editStock == true` | list | `/shop_stock` | Query `shopId == "shop-a"` | Allow |
+| Active shop admin with `products.editStock == true` | list | `/shop_stock` | Query `shopId == "shop-b"` | Deny |
+### Super-admin zero-stock reset cases
+
+For these cases, authenticate as a super admin and prepare an atomic transaction with an existing product document, a stock document, and its matching movement document.
+
+| Actor | Operation | Path | Body | Expected |
+| --- | --- | --- | --- | --- |
+| Super admin | transaction update + create movement | `/shop_stock/inactive-shop__product-a` and `/stock_movements/{movementId}` | Set the existing stock row quantity to `0`, `lastOperationType: "stock_reset"`, and `lastOperationId: movementId`; create a matching movement with the prior positive quantity, `newQty: 0`, negative `change`, and unchanged product aggregate totals | Allow, including for an inactive shop |
+| Shop admin, even with stock permission | transaction update + create movement | Same paths and body | Same zero reset | Deny; reset is super-admin only |
+| Super admin | transaction update + create movement | Same paths | Movement quantity, ID, shop, or product does not match the stock row | Deny |
+| Super admin | create reset movement only | `/stock_movements/{movementId}` | No corresponding `getAfter` zeroed stock row | Deny |
+
+A one-product add/remove transaction performs **2 client reads** (`products/{productId}` and the deterministic shop stock document) and **3 writes** (product aggregate, shop stock, movement). It is a transaction, not a batch. Rule checks validate the product, stock, movement, shop, and user records; repeated rule document lookups are subject to Firestore's per-request caching and access-call limits. No composite index is required for these direct document reads/writes.
 
 ### Composite indexes and Firebase Console steps
 
-No composite index is needed for customer queries (`pos_customers.shopId`) or product lists ordered only by name. The app has these compound query shapes; create the listed indexes if Firebase returns a missing-index link:
+No composite index is needed for customer queries (`pos_customers.shopId`), product lists ordered only by name, or the reset tool’s full collection scans and direct document transactions. The app has these compound query shapes; create the listed indexes if Firebase returns a missing-index link:
 
 1. In Firebase Console, open **Firestore Database → Indexes → Composite → Create index**. Collection `orders`, fields `shopId` **Ascending** and `orderMethod` **Ascending**, query scope **Collection**. This supports the customer page sales-history query.
 2. Create a second `orders` index with `shopId` **Ascending**, `orderMethod` **Ascending**, and `createdAt` **Descending**, scope **Collection**. This supports shop POS history queries (including the dashboard limit query).
@@ -1200,7 +1282,7 @@ In each case, select **Create** and wait for the index status to become **Enable
 
 ### Access-call counts
 
-Customer create/edit use a direct document read followed by a separate direct write; they do not use a batch or transaction. Customer list queries do not use batched or transactional reads. This customer-permission change adds no batch or transaction. No customer create, edit, or list operation uses a batch or transaction, so their batch/transaction access-call count is zero. The permission change does not alter stock batches or POS sale transactions; those operations do not read or write `pos_customers`.
+Customer create performs one direct duplicate-check read followed by one direct write; customer edits use one direct write. A stock reset transaction performs 2 client reads (`shop_stock` and `products`) and 2 writes (`shop_stock` and `stock_movements`). Its rules inspect at most 3 distinct paths for the stock update (user, shop, movement) and 4 for the movement create (user, shop, stock, product), with repeated rule reads subject to caching; total worst case is 7 path accesses, below the transaction-wide 20-call limit. Aggregate reconciliation uses batches of at most 400 product writes, one client write per mismatched product, and one shared super-admin user-document path for authorization. The reset preview and verification each read the product and full shop-stock collections once.
 
 ### Inventory quantity interpretation
 

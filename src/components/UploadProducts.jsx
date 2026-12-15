@@ -6,12 +6,13 @@ import { MdOutlineSell } from "react-icons/md";
 import { BsGenderAmbiguous } from "react-icons/bs";
 import { TbCategory } from "react-icons/tb";
 import { db } from "../../firebase/firebaseConfig";
-import { collection, addDoc, getDocs, query, where, Timestamp, serverTimestamp } from "firebase/firestore";
+import { collection, getDocs, query, where, Timestamp, serverTimestamp } from "firebase/firestore";
 import { isSuperAdmin, productPermissions } from "../utils/adminAccess.js";
 import axios from "axios";
 import { buildProductVector, VECTOR_VERSION } from "../utils/productVector.js";
 import { getImageFileName } from "../seo/seoData.js";
 import { invalidateProducts } from "../data/productStore.js";
+import { createProductWithZeroStock } from "../data/stockService.js";
 import { PRODUCT_FORM_CATEGORIES } from "../data/productCategories.js";
 import {
   countDescriptionWords,
@@ -246,8 +247,6 @@ const UploadProducts = ({ actor }) => {
         quantities: formData.quantities.split(' ').filter(Boolean),
         price: parseFloat(formData.price),
         description: formData.description,
-        inStock: false,
-        stockQuantity: 0,
         isBestSeller: formData.isBestSeller,
         gender: formData.gender,
         category: formData.category,
@@ -263,7 +262,7 @@ const UploadProducts = ({ actor }) => {
       } catch (error) {
         console.warn("Product vector could not be computed during upload.", error);
       }
-      await addDoc(collection(db, "products"), productData);
+      await createProductWithZeroStock(productData);
       invalidateProducts();
       
       // Success!

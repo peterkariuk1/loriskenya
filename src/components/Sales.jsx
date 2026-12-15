@@ -33,6 +33,7 @@ import { db, auth } from "../../firebase/firebaseConfig";
 import { getStockQuantity } from "../utils/inventory";
 import { buildInventoryViewProducts } from "../utils/shopInventory.js";
 import { invalidateProducts } from "../data/productStore.js";
+import { applySaleInTransaction, MAX_POS_DISTINCT_PRODUCTS_PER_TRANSACTION } from "../data/stockService.js";
 import { isValidLocalKenyanPhone, normalizeKenyanPhone, toWhatsAppPhone } from "../utils/phone";
 import { formatReceiptItems, getReceiptGreeting, getReceiptOfferLine, getSaleDiscountAmount } from "../utils/receipt.js";
 import { invalidateOffers, loadOffers, useOffersLoaded, useStorefrontOffers } from "../data/offerStore.js";
@@ -423,6 +424,9 @@ function Sales({ actor }) {
         if (finalTotals.discountError) throw new Error(finalTotals.discountError);
 
         const finalUnits = [...unitsByProduct(finalPricing).values()];
+        if (finalUnits.length > MAX_POS_DISTINCT_PRODUCTS_PER_TRANSACTION) {
+          throw new Error(`A sale can include at most ${MAX_POS_DISTINCT_PRODUCTS_PER_TRANSACTION} distinct products under the Firestore rules access-call limit.`);
+        }
         const stockIssue = getPosStockIssue(finalUnits, freshStockRows, selectedShopId);
         if (stockIssue) {
           throw new Error(
@@ -432,32 +436,24 @@ function Sales({ actor }) {
         }
         const stockLines = Object.fromEntries(finalUnits.map((entry) => [entry.productId, entry.quantity]));
         finalUnits.forEach((entry) => {
-          const rawProduct = freshProducts.get(entry.productId);
           const stockBefore = freshStockRows.find((stock) => stock.productId === entry.productId)?.quantity || 0;
           const stockAfter = stockBefore - entry.quantity;
-          const productTotalBefore = getStock(rawProduct);
-          const productTotalAfter = productTotalBefore - entry.quantity;
-          if (productTotalAfter < 0) {
-            throw new Error(`The product total for ${entry.name} is inconsistent with shop stock.`);
-          }
           const timestamp = serverTimestamp();
-
-          transaction.update(productRefs.get(entry.productId), {
-            stockQuantity: productTotalAfter,
-            inStock: productTotalAfter > 0,
-            stockOperationType: "sale",
-            stockOperationId: saleRef.id,
-            updatedAt: timestamp,
-          });
-          transaction.set(stockRefs.get(entry.productId), {
-            shopId: selectedShopId,
+          const productIndex = productIds.indexOf(entry.productId);
+          const stockPlan = applySaleInTransaction(transaction, {
+            productRef: productRefs.get(entry.productId),
+            stockRef: stockRefs.get(entry.productId),
+            productSnapshot: productSnapshots[productIndex],
+            stockSnapshot: stockSnapshots[productIndex],
             productId: entry.productId,
-            quantity: stockAfter,
-            updatedAt: timestamp,
-            updatedBy: cashierId,
-            lastOperationType: "sale",
-            lastOperationId: saleRef.id,
+            shopId: selectedShopId,
+            quantity: entry.quantity,
+            operationId: saleRef.id,
+            uid: cashierId,
+            timestamp,
           });
+          const productTotalBefore = stockPlan.previousProductTotal;
+          const productTotalAfter = stockPlan.nextProductTotal;
           transaction.set(movementRefs.get(entry.productId), {
             shopId: selectedShopId,
             shopName: selectedShop.name || "Unnamed shop",

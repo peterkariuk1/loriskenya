@@ -1,5 +1,5 @@
 const MAX_BATCH_OPERATIONS = 500;
-const WRITES_PER_PRODUCT = 2;
+const WRITES_PER_PRODUCT = 3;
 const MAX_RULE_ACCESS_CALLS_PER_BATCH = 20;
 const SHARED_RULE_ACCESS_CALLS = 2;
 const RULE_ACCESS_CALLS_PER_PRODUCT = 3;
@@ -21,6 +21,7 @@ const productName = (product) => (
 export function planShopStockInitialization({
   products = [],
   existingStockDocumentIds = [],
+  existingProductIds = [],
   shop,
 } = {}) {
   if (!shop || typeof shop.id !== "string" || !shop.id) {
@@ -31,6 +32,7 @@ export function planShopStockInitialization({
   }
 
   const existingIds = new Set(existingStockDocumentIds);
+  const existingProducts = new Set(existingProductIds.map(String));
   const creates = [];
   const skips = [];
   const invalidQuantities = [];
@@ -49,7 +51,7 @@ export function planShopStockInitialization({
       stockId,
     };
 
-    if (existingIds.has(stockId)) {
+    if (existingIds.has(stockId) || existingProducts.has(product.id)) {
       skips.push(entry);
       return;
     }

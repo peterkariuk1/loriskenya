@@ -470,75 +470,51 @@ service cloud.firestore {
         );
     }
 
-    function validProductSaleUpdate(productId) {
-      let orderId = request.resource.data.stockOperationId;
-      let oldTotal = resource.data.stockQuantity;
-      let newTotal = request.resource.data.stockQuantity;
-      return request.resource.data.stockOperationType == "sale"
-        && (isSuperAdmin() || isShopAdmin())
-        && orderId is string
-        && existsAfter(orderPath(orderId))
-        && getAfter(orderPath(orderId)).data.orderMethod == "pos"
-        && getAfter(orderPath(orderId)).data.stockLines is map
-        && getAfter(orderPath(orderId)).data.stockLines.get(productId, 0) > 0
-        && newTotal == oldTotal - getAfter(orderPath(orderId)).data.stockLines.get(productId, 0)
-        && isActiveShop(getAfter(orderPath(orderId)).data.shopId)
-        && (isSuperAdmin() || getAfter(orderPath(orderId)).data.shopId == currentShopId());
-    }
-
-    function validProductAdjustmentUpdate(productId) {
-      let movementId = request.resource.data.stockOperationId;
-      let movementPathValue = movementPath(movementId);
-      return request.resource.data.stockOperationType == "adjustment"
-        && (isSuperAdmin() || hasProductPermission("editStock"))
-        && existsAfter(movementPathValue)
-        && getAfter(movementPathValue).data.productId == productId
-        && getAfter(movementPathValue).data.shopId is string
-        && getAfter(movementPathValue).data.type in ["Restock/Add", "Remove/Correction"]
-        && getAfter(movementPathValue).data.productTotalBefore == resource.data.stockQuantity
-        && getAfter(movementPathValue).data.productTotalAfter == request.resource.data.stockQuantity
-        && getAfter(movementPathValue).data.change
-          == request.resource.data.stockQuantity - resource.data.stockQuantity
-        && (isSuperAdmin() || getAfter(movementPathValue).data.shopId == currentShopId());
-    }
-
-    function validProductClosureUpdate(productId) {
-      let shopId = request.resource.data.stockOperationId;
-      let itemPathValue = closureItemPath(shopId, productId);
-      return request.resource.data.stockOperationType == "shop_closure"
-        && isSuperAdmin()
-        && existsAfter(closurePath(shopId))
-        && getAfter(closurePath(shopId)).data.phase == "processing"
-        && getAfter(closurePath(shopId)).data.option == "remove"
-        && existsAfter(itemPathValue)
-        && getAfter(itemPathValue).data.status == "processed"
-        && getAfter(itemPathValue).data.productTotalBefore == resource.data.stockQuantity
-        && getAfter(itemPathValue).data.productTotalAfter == request.resource.data.stockQuantity
-        && getAfter(itemPathValue).data.productTotalAfter
-          == getAfter(itemPathValue).data.productTotalBefore - getAfter(itemPathValue).data.quantity;
-    }
-
     function validNewProductData(data) {
       return data.stockQuantity is number
         && data.stockQuantity == 0
         && data.inStock == false;
     }
 
-    function validProductStockUpdate(productId) {
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          "stockQuantity", "inStock", "updatedAt", "stockOperationType", "stockOperationId"
+    function validShopAdminProductStockDelta(productId) {
+      let path = stockPath(currentShopId(), productId);
+      let oldShopQty = exists(path) ? get(path).data.quantity : 0;
+      let newShopQty = existsAfter(path) ? getAfter(path).data.quantity : 0;
+      return isShopAdmin()
+        && hasProductPermission("editStock")
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "stockQuantity", "inStock", "updatedAt"
         ])
+        && request.resource.data.diff(resource.data).affectedKeys().hasAny(["stockQuantity"])
         && request.resource.data.stockQuantity is number
         && request.resource.data.stockQuantity >= 0
         && request.resource.data.inStock is bool
         && request.resource.data.inStock == (request.resource.data.stockQuantity > 0)
         && request.resource.data.updatedAt is timestamp
-        && request.resource.data.stockOperationId is string
-        && (
-          validProductSaleUpdate(productId)
-          || validProductAdjustmentUpdate(productId)
-          || validProductClosureUpdate(productId)
-        );
+        && (request.resource.data.stockQuantity - resource.data.stockQuantity)
+          == (newShopQty - oldShopQty);
+    }
+
+    function validSuperAdminReconcileWrite() {
+      return isSuperAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "stockQuantity", "inStock", "updatedAt"
+        ])
+        && request.resource.data.stockQuantity is number
+        && request.resource.data.stockQuantity >= 0
+        && request.resource.data.inStock is bool
+        && request.resource.data.inStock == (request.resource.data.stockQuantity > 0)
+        && request.resource.data.updatedAt is timestamp;
+    }
+
+    function validSuperAdminProductUpdate() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return isSuperAdmin()
+        && (!changed.hasAny(["stockQuantity", "inStock"])
+          || (request.resource.data.stockQuantity is number
+            && request.resource.data.stockQuantity >= 0
+            && request.resource.data.inStock is bool
+            && request.resource.data.inStock == (request.resource.data.stockQuantity > 0)));
     }
 
     function validStockMovementData(movement) {
@@ -648,9 +624,8 @@ service cloud.firestore {
             ))
             && existsAfter(productPath(movement.productId))
             && getAfter(productPath(movement.productId)).data.stockQuantity == movement.productTotalAfter
-            && getAfter(productPath(movement.productId)).data.stockOperationType == "adjustment"
-            && getAfter(productPath(movement.productId)).data.stockOperationId == movementId
             && get(productPath(movement.productId)).data.stockQuantity == movement.productTotalBefore
+            && movement.change == movement.productTotalAfter - movement.productTotalBefore
           ||
           (movement.type == "sale"
             && posOrderAfterContains(
@@ -945,11 +920,8 @@ service cloud.firestore {
           ])
         );
 
-      allow update: if (isSuperAdmin()
-        && request.resource.data.stockQuantity is number
-        && request.resource.data.stockQuantity >= 0
-        && request.resource.data.inStock is bool
-        && request.resource.data.inStock == (request.resource.data.stockQuantity > 0))
+      allow update: if validSuperAdminReconcileWrite()
+        || validSuperAdminProductUpdate()
         || (
           hasProductPermission("editProduct")
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -957,10 +929,7 @@ service cloud.firestore {
             "category", "image", "fileName", "vec", "vecVersion", "vecUpdatedAt", "updatedAt"
           ])
         )
-        || (
-          (isSuperAdmin() || isShopAdmin())
-          && validProductStockUpdate(productId)
-        );
+        || validShopAdminProductStockDelta(productId);
 
       allow delete: if isSuperAdmin();
     }

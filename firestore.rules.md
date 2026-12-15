@@ -1,4 +1,4 @@
-﻿# Firestore rules deployment and access audit
+# Firestore rules deployment and access audit
 
 ## Deployment status
 
@@ -481,75 +481,51 @@ service cloud.firestore {
         );
     }
 
-    function validProductSaleUpdate(productId) {
-      let orderId = request.resource.data.stockOperationId;
-      let oldTotal = resource.data.stockQuantity;
-      let newTotal = request.resource.data.stockQuantity;
-      return request.resource.data.stockOperationType == "sale"
-        && (isSuperAdmin() || isShopAdmin())
-        && orderId is string
-        && existsAfter(orderPath(orderId))
-        && getAfter(orderPath(orderId)).data.orderMethod == "pos"
-        && getAfter(orderPath(orderId)).data.stockLines is map
-        && getAfter(orderPath(orderId)).data.stockLines.get(productId, 0) > 0
-        && newTotal == oldTotal - getAfter(orderPath(orderId)).data.stockLines.get(productId, 0)
-        && isActiveShop(getAfter(orderPath(orderId)).data.shopId)
-        && (isSuperAdmin() || getAfter(orderPath(orderId)).data.shopId == currentShopId());
-    }
-
-    function validProductAdjustmentUpdate(productId) {
-      let movementId = request.resource.data.stockOperationId;
-      let movementPathValue = movementPath(movementId);
-      return request.resource.data.stockOperationType == "adjustment"
-        && (isSuperAdmin() || hasProductPermission("editStock"))
-        && existsAfter(movementPathValue)
-        && getAfter(movementPathValue).data.productId == productId
-        && getAfter(movementPathValue).data.shopId is string
-        && getAfter(movementPathValue).data.type in ["Restock/Add", "Remove/Correction"]
-        && getAfter(movementPathValue).data.productTotalBefore == resource.data.stockQuantity
-        && getAfter(movementPathValue).data.productTotalAfter == request.resource.data.stockQuantity
-        && getAfter(movementPathValue).data.change
-          == request.resource.data.stockQuantity - resource.data.stockQuantity
-        && (isSuperAdmin() || getAfter(movementPathValue).data.shopId == currentShopId());
-    }
-
-    function validProductClosureUpdate(productId) {
-      let shopId = request.resource.data.stockOperationId;
-      let itemPathValue = closureItemPath(shopId, productId);
-      return request.resource.data.stockOperationType == "shop_closure"
-        && isSuperAdmin()
-        && existsAfter(closurePath(shopId))
-        && getAfter(closurePath(shopId)).data.phase == "processing"
-        && getAfter(closurePath(shopId)).data.option == "remove"
-        && existsAfter(itemPathValue)
-        && getAfter(itemPathValue).data.status == "processed"
-        && getAfter(itemPathValue).data.productTotalBefore == resource.data.stockQuantity
-        && getAfter(itemPathValue).data.productTotalAfter == request.resource.data.stockQuantity
-        && getAfter(itemPathValue).data.productTotalAfter
-          == getAfter(itemPathValue).data.productTotalBefore - getAfter(itemPathValue).data.quantity;
-    }
-
     function validNewProductData(data) {
       return data.stockQuantity is number
         && data.stockQuantity == 0
         && data.inStock == false;
     }
 
-    function validProductStockUpdate(productId) {
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          "stockQuantity", "inStock", "updatedAt", "stockOperationType", "stockOperationId"
+    function validShopAdminProductStockDelta(productId) {
+      let path = stockPath(currentShopId(), productId);
+      let oldShopQty = exists(path) ? get(path).data.quantity : 0;
+      let newShopQty = existsAfter(path) ? getAfter(path).data.quantity : 0;
+      return isShopAdmin()
+        && hasProductPermission("editStock")
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "stockQuantity", "inStock", "updatedAt"
         ])
+        && request.resource.data.diff(resource.data).affectedKeys().hasAny(["stockQuantity"])
         && request.resource.data.stockQuantity is number
         && request.resource.data.stockQuantity >= 0
         && request.resource.data.inStock is bool
         && request.resource.data.inStock == (request.resource.data.stockQuantity > 0)
         && request.resource.data.updatedAt is timestamp
-        && request.resource.data.stockOperationId is string
-        && (
-          validProductSaleUpdate(productId)
-          || validProductAdjustmentUpdate(productId)
-          || validProductClosureUpdate(productId)
-        );
+        && (request.resource.data.stockQuantity - resource.data.stockQuantity)
+          == (newShopQty - oldShopQty);
+    }
+
+    function validSuperAdminReconcileWrite() {
+      return isSuperAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          "stockQuantity", "inStock", "updatedAt"
+        ])
+        && request.resource.data.stockQuantity is number
+        && request.resource.data.stockQuantity >= 0
+        && request.resource.data.inStock is bool
+        && request.resource.data.inStock == (request.resource.data.stockQuantity > 0)
+        && request.resource.data.updatedAt is timestamp;
+    }
+
+    function validSuperAdminProductUpdate() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return isSuperAdmin()
+        && (!changed.hasAny(["stockQuantity", "inStock"])
+          || (request.resource.data.stockQuantity is number
+            && request.resource.data.stockQuantity >= 0
+            && request.resource.data.inStock is bool
+            && request.resource.data.inStock == (request.resource.data.stockQuantity > 0)));
     }
 
     function validStockMovementData(movement) {
@@ -659,9 +635,8 @@ service cloud.firestore {
             ))
             && existsAfter(productPath(movement.productId))
             && getAfter(productPath(movement.productId)).data.stockQuantity == movement.productTotalAfter
-            && getAfter(productPath(movement.productId)).data.stockOperationType == "adjustment"
-            && getAfter(productPath(movement.productId)).data.stockOperationId == movementId
             && get(productPath(movement.productId)).data.stockQuantity == movement.productTotalBefore
+            && movement.change == movement.productTotalAfter - movement.productTotalBefore
           ||
           (movement.type == "sale"
             && posOrderAfterContains(
@@ -956,11 +931,8 @@ service cloud.firestore {
           ])
         );
 
-      allow update: if (isSuperAdmin()
-        && request.resource.data.stockQuantity is number
-        && request.resource.data.stockQuantity >= 0
-        && request.resource.data.inStock is bool
-        && request.resource.data.inStock == (request.resource.data.stockQuantity > 0))
+      allow update: if validSuperAdminReconcileWrite()
+        || validSuperAdminProductUpdate()
         || (
           hasProductPermission("editProduct")
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -968,10 +940,7 @@ service cloud.firestore {
             "category", "image", "fileName", "vec", "vecVersion", "vecUpdatedAt", "updatedAt"
           ])
         )
-        || (
-          (isSuperAdmin() || isShopAdmin())
-          && validProductStockUpdate(productId)
-        );
+        || validShopAdminProductStockDelta(productId);
 
       allow delete: if isSuperAdmin();
     }
@@ -1290,12 +1259,13 @@ Rules access-call limits are 10 document access calls per individual operation a
 | Operation | Firestore requests/writes | Estimated distinct rules paths | Limit/result |
 |---|---|---:|---|
 | Initializer preview | 1 products query + 1 selected-shop `shop_stock` query; shop list was previously loaded separately | No write-rule evaluation | Reads product docs returned + stock docs returned (an empty query can still incur a minimum query charge) |
-| Initializer batch | 5 stock creates + 5 movement creates = 10 writes | At most 17: up to 3 per product (stock, movement, product) plus shared user and shop | 5 pairs keeps a safety margin under 20; each individual write is estimated at no more than 6 paths |
+| Initializer batch | 5 stock creates + 5 product updates + 5 movement creates = 15 writes | At most 17 distinct access paths: 3 per product plus shared super-admin profile and shop; product+stock+movement write pair is atomic | 5 products per batch; under 20. Each write stays under the per-operation 10-call limit |
 | Initializer verification | 1 products query + 1 full `shop_stock` query | No write-rule evaluation | Reads all returned product and stock documents; super-admin only |
+| Reconcile write batch | Up to 400 product updates (stockQuantity, inStock, updatedAt only) | 1 shared super-admin profile path; repeated authorization path is cached | 400 is below Firestore's 500-write limit and the 20-call rules limit; one batch is atomic |
 | Set-main-shop batch | Up to 9 shop/directory pairs = 18 writes | At most 19: up to two distinct after-state paths per pair plus shared user path | UI rejects more than 9 pairs before writing |
-| Stock adjustment transaction | 2 reads (product + selected shop stock); 3 writes (product + shop stock + movement) | 4 distinct rules paths: actor profile, shop, product, movement | Under the 20-call transaction limit; each individual write uses at most 4 distinct paths |
+| Stock adjustment transaction | 2 reads (product + selected shop stock); 3 writes (product + shop stock + movement) | At most 5 distinct paths: actor profile, shop, product, shop stock, movement | Under the 20-call transaction limit; each write remains below 10 calls. Product update is limited to `stockQuantity`, `inStock`, and `updatedAt`, with product delta equal to this shop row's delta |
 | Stock transfer transaction (super-admin only) | 2 stock reads; 2 stock writes + 1 transfer + 2 movement writes | About 9 unique rule paths (two shops, actor, product, two stock rows, two movements, transfer) | Under the 20-call transaction limit; confirm in emulator before publication |
-| POS sale transaction | 2 reads per distinct cart product (product + selected-shop stock); 3 writes per distinct product (product + shop stock + movement) plus 1 order write | 3 distinct rules paths shared across the transaction: actor profile, shop, and POS order; at most 3 per individual write | Under the 20-call rules access limit; transaction still must remain within Firestore's 500-write SDK limit. Product document reads are not additional rules `get()` calls |
+| POS sale transaction | 2 reads per distinct cart product; 3 writes per distinct product (product + shop stock + movement), plus order and optional POS customer writes | At most `distinct product count + 3` distinct rules paths: each changed shop-stock row, actor profile, active shop, and shared POS order; matching repeated paths are cached | Rules access limit permits at most 17 distinct product lines (20 calls). Each individual write remains below 10 calls. The transaction also remains under Firestore's 500-write limit. The client does not split a sale; larger carts require a trusted server transaction, which this task forbids, so the UI must reject more than 17 distinct products |
 | Offer banner transaction | One query for `showInBanner==true`, then reads matching docs and optional target; writes cleared offers + selected offer | Authorization reads are shared user/shop paths; client transaction reads/writes scale with existing banner docs | Expected one active banner; there is no query/transaction cap in current client code |
 | Shop deletion lock transaction | 3 client reads (`shops/{source}`, `shop_directory/{source}`, `shop_closures/{source}`); updates the shop and directory and creates the closure root | At most 5 distinct rule paths: actor profile, source shop, source directory, closure root, and optional destination shop; each write uses at most 5 | Under the 20-call transaction limit; main-shop deletion and existing closure roots are denied |
 | Shop deletion work-item seeding | One existing-items query, then batches of at most 5 `shop_closures/{source}/items/{productId}` creates | At most 12 distinct rule paths per batch: actor profile + closure root + 5 source stock rows + 5 product docs; at most 4 per write | Under the 20-call batch limit; batches are deliberately capped at 5 |
@@ -1305,6 +1275,26 @@ Rules access-call limits are 10 document access calls per individual operation a
 | Shop deletion verification | 5–7 read queries plus exact checks for the shop and directory; then one closure-root update | Queries are super-admin authorized; completion update checks the actor and closure resource | Reads are outside a transaction; verification does not add a batch. A mismatch leaves the closure in `finalizing` for explicit investigation |
 
 No Cloud Functions or server-side transactions are introduced. The client-side shop-closure transactions are counted in the table above. The initializer's small batch size is derived from stock/movement/product after-state checks, not the 500-write SDK maximum.
+
+Rules access analysis above counts repeated document paths once, including the before/after reads of a shop-stock path. For a shop-admin sale, each distinct product adds one stock path and the transaction shares the actor profile, active shop, and POS order paths. This gives a maximum of 17 distinct product lines under the 20-call transaction limit. If future product rules add a per-line movement lookup, lower this cap. Larger sales need a trusted server transaction; none is added, so the client rejects more than 17 distinct products. The super-admin branch remains trusted for choosing stock totals, while still requiring a derived `inStock` value.
+
+### Stock aggregate rules and test cases
+
+Shop-admin product stock changes may affect only `stockQuantity`, `inStock`, and `updatedAt`. Rules compare the product total delta with that shop's `shop_stock/{shopId}__{productId}` delta and require `inStock == (stockQuantity > 0)`. The stock adjustment movement must agree with both deltas. Super-admin reconciliation has an explicit product-write branch and updates only the aggregate fields plus `updatedAt`. Other super-admin product writes remain unrestricted by field list, but any write that touches stock fields must keep their types valid and `inStock` derived. Edit-product admins cannot change stock fields. Rules cannot prove a super-admin reconciliation summed every shop row.
+
+Reconciliation reads unfiltered `products` and `shop_stock` collections; no composite index is required. In Firebase Console, do not create a new index for this action. Existing query index steps are listed below.
+
+| Actor | Operation, path, and representative body | Expected |
+|---|---|---|
+| Shop admin `/users/cashier` with `editStock`, own shop `s1` | Atomic POS sale: product `/products/p1` changes total `10 -> 8`, `inStock:true`, `updatedAt:<timestamp>`; own `/shop_stock/s1__p1` quantity changes `5 -> 3`; order `/orders/o1` has `stockLines:{p1:2}`; matching sale movement records `change:-2` | Allow |
+| Shop admin `/users/cashier` with `editStock`, own shop `s1` | Atomic add: product total `10 -> 13`; `/shop_stock/s1__p1` quantity `5 -> 8`; matching `Restock/Add` movement has `change:3` and product totals `10 -> 13` | Allow |
+| Same shop admin and paths | Product total changes `10 -> 13` while shop quantity changes `5 -> 7` (delta mismatch) | Deny |
+| Same shop admin and paths | Product sets `inStock:true` while `stockQuantity:0` | Deny |
+| Edit-product admin | Update `/products/p1` with `stockQuantity:0` or `inStock:false` | Deny |
+| Super-admin `/users/super1` | Reconcile update `/products/p1` with `{stockQuantity:12,inStock:true,updatedAt:<timestamp>}` | Allow through the explicit reconciliation branch |
+| Customer or guest | Create/update any `/products/p1` stock field or any `/shop_stock/{id}` document | Deny |
+
+The Playground evaluates one target document at a time and cannot model linked writes. Run positive and negative delta cases as one atomic transaction in a non-production project too.
 
 ## Shop deletion audit and resume procedure
 
@@ -1403,8 +1393,8 @@ Use test identities and documents in a non-production project. For transaction-l
 | `shop_stock` | Dashboard-only shop admin exact-gets `/shop_stock/ownShop__product`; body: existing row with `shopId:"ownShop"` | Deny; exact gets require `editStock` |
 | `shop_stock` | Edit-stock shop admin exact-gets stock for own shop | Allow |
 | `shop_stock` | Edit-stock shop admin exact-gets another shop's stock, including a transfer destination | Deny |
-| `products`, `shop_stock`, `stock_movements` | Signed-in admin profile at `/users/cashier` has `role:"admin"`, `shopId:"ownShop"`, and `permissions.products.editStock:true`; transaction updates `/products/p1` from `stockQuantity:10` to `13`, `inStock:true`, `stockOperationType:"adjustment"`, `stockOperationId:"m1"`; sets `/shop_stock/ownShop__p1` to quantity `5` with `lastOperationType:"adjustment"` and `lastOperationId:"m1"`; creates `/stock_movements/m1` with `shopId:"ownShop"`, `productId:"p1"`, `type:"Restock/Add"`, `change:3`, `previousQty:2`, `newQty:5`, product totals `10 -> 13`, `createdBy:"cashier"`, and `operationId:"m1"` | Allow when all three writes are one transaction and shop is active |
-| `products`, `shop_stock`, `stock_movements` | Same actor and paths as above, but movement ID differs from `stockOperationId`/`lastOperationId`, or one of the linked writes is omitted | Deny |
+| `products`, `shop_stock`, `stock_movements` | Signed-in admin `/users/cashier` belongs to `ownShop` and has `editStock`; transaction updates `/products/p1` from total 10 to 13 with only `stockQuantity`, `inStock`, `updatedAt`; updates `/shop_stock/ownShop__p1` quantity 2 to 5; creates matching `Restock/Add` movement with change 3 and product totals 10 -> 13 | Allow when all three writes are one transaction and shop is active |
+| `products`, `shop_stock`, `stock_movements` | Same actor and paths, but product delta is +3 while shop quantity delta is +2, or the stock movement/product fields disagree | Deny |
 | `stock_movements` | **Exact failing-write regression:** super-admin creates `stock_movements/{movementId}` with `type:"initial_stock"`, matching `shop_stock`, `operationId==movementId`, `previousQty:0`, `newQty==change`, unchanged product totals, active `isMain` shop and valid `shopName` | Allow |
 | `stock_movements` | Non-super-admin creates `initial_stock`; initial movement lacks paired stock; any actor updates/deletes movement | Deny |
 | `stock_movements` | Shop stock editor creates a transfer movement, omits linked companion records, or reads another shop's movement | Deny |
@@ -1423,7 +1413,7 @@ Use test identities and documents in a non-production project. For transaction-l
 | `orders` | Same actor queries `handledByShopId=="cbd"` or lists all orders with no constraints | Deny |
 | `stock_movements` | Dashboard admin lists with `where("shopId","==","annex")`, ordered by `createdAt desc`; no matches | Allow with empty result |
 | `stock_movements` | Stock admin history query filters by `productId:"p1"` and `shopId:"annex"` and orders by `createdAt desc` | Allow |
-| `orders`, `products`, `shop_stock`, `stock_movements` | Signed-in POS admin profile at `/users/cashier` belongs to active `ownShop`; transaction creates `/orders/o1` with `orderMethod:"pos"`, `shopId:"ownShop"`, `shopName:"Own Shop"`, and `stockLines:{"p1":2}`; decrements `/products/p1` and `/shop_stock/ownShop__p1` with operation ID `o1`; creates `/stock_movements/m1` with `type:"sale"`, `shopId:"ownShop"`, `productId:"p1"`, `change:-2`, `previousQty:5`, `newQty:3`, and `operationId:"o1"` | Allow when every linked quantity, operation ID, shop, and product total matches |
+| `orders`, `products`, `shop_stock`, `stock_movements` | Signed-in POS admin `/users/cashier` belongs to active `ownShop`; transaction creates `/orders/o1` with `stockLines:{"p1":2}`, updates product total 10 -> 8 with only the three allowed aggregate fields, updates `/shop_stock/ownShop__p1` 5 -> 3, and creates matching sale movement | Allow |
 | `orders` | Shop admin queries POS orders with own `shopId` and `orderMethod=="pos"`; web orders with own `handledByShopId` and orders permission | Allow |
 | `orders` | Shop admin lists unscoped/all-shop orders or changes POS/web status outside shop/allowed transition | Deny |
 | `offers` | Unauthenticated reads; shop-admin with `offers` creates/updates/deletes | Allow |

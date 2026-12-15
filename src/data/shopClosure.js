@@ -13,6 +13,7 @@ import {
   writeBatch,
 } from "firebase/firestore";
 import { auth, db } from "../../firebase/firebaseConfig.js";
+import { applyStockDeltaInTransaction, applyTransferInTransaction, invalidateProductsAfterStockChange } from "./stockService.js";
 import { createShopDeletionPlan, getPendingShopClosureItems } from "../utils/shopDeletion.js";
 
 const WORK_ITEMS_PER_BATCH = 5;
@@ -143,7 +144,7 @@ async function processClosureItem(shopId, itemId, uid) {
   const closureRef = closureRefFor(shopId);
   const itemRef = doc(db, "shop_closures", shopId, "items", itemId);
 
-  return runTransaction(db, async (transaction) => {
+  const processed = await runTransaction(db, async (transaction) => {
     const [closureSnapshot, itemSnapshot] = await Promise.all([
       transaction.get(closureRef),
       transaction.get(itemRef),
@@ -185,28 +186,23 @@ async function processClosureItem(shopId, itemId, uid) {
     const timestamp = serverTimestamp();
     const note = `Shop ${closure.sourceShopName} deleted`;
     const sourceMovementRef = doc(db, "stock_movements", item.sourceMovementId);
-    const stockBase = {
-      shopId,
-      productId: item.productId,
-      quantity: 0,
-      updatedAt: timestamp,
-      updatedBy: uid,
-    };
-
     if (closure.option === "remove") {
-      const productTotalAfter = productTotalBefore - item.quantity;
-      transaction.update(productRef, {
-        stockQuantity: productTotalAfter,
-        inStock: productTotalAfter > 0,
-        stockOperationType: "shop_closure",
-        stockOperationId: shopId,
-        updatedAt: timestamp,
+      const stockPlan = applyStockDeltaInTransaction(transaction, {
+        productRef,
+        stockRef: sourceRef,
+        productSnapshot,
+        stockSnapshot: sourceSnapshot,
+        productId: item.productId,
+        shopId,
+        delta: -item.quantity,
+        operationType: "shop_closure",
+        operationId: item.sourceMovementId,
+        stockOperationId: item.sourceMovementId,
+        productFields: { stockOperationType: "shop_closure", stockOperationId: shopId },
+        uid,
+        timestamp,
       });
-      transaction.set(sourceRef, {
-        ...stockBase,
-        lastOperationType: "shop_closure",
-        lastOperationId: item.sourceMovementId,
-      });
+      const productTotalAfter = stockPlan.nextProductTotal;
       transaction.set(sourceMovementRef, {
         shopId,
         shopName: closure.sourceShopName,
@@ -238,26 +234,24 @@ async function processClosureItem(shopId, itemId, uid) {
       if (!Number.isSafeInteger(destinationBefore) || destinationBefore < 0) {
         throw new Error(`Destination stock for ${item.productName} is invalid.`);
       }
-      const destinationAfter = destinationBefore + item.quantity;
-      if (!Number.isSafeInteger(destinationAfter)) {
-        throw new Error(`Destination stock for ${item.productName} exceeds the supported quantity range.`);
-      }
+      const transferPlan = applyTransferInTransaction(transaction, {
+        sourceRef,
+        destinationRef,
+        sourceSnapshot,
+        destinationSnapshot,
+        sourceShopId: shopId,
+        destinationShopId: closure.destinationShopId,
+        productId: item.productId,
+        quantity: item.quantity,
+        operationId: item.transferId,
+        sourceOperationType: "transfer_out",
+        destinationOperationType: "transfer_in",
+        uid,
+        timestamp,
+      });
+      const destinationAfter = transferPlan.destinationAfter;
       const transferRef = doc(db, "stock_transfers", item.transferId);
       const destinationMovementRef = doc(db, "stock_movements", item.destinationMovementId);
-      transaction.set(sourceRef, {
-        ...stockBase,
-        lastOperationType: "transfer_out",
-        lastOperationId: item.transferId,
-      });
-      transaction.set(destinationRef, {
-        shopId: closure.destinationShopId,
-        productId: item.productId,
-        quantity: destinationAfter,
-        updatedAt: timestamp,
-        updatedBy: uid,
-        lastOperationType: "transfer_in",
-        lastOperationId: item.transferId,
-      });
       transaction.set(transferRef, {
         productId: item.productId,
         productName: item.productName,
@@ -327,6 +321,8 @@ async function processClosureItem(shopId, itemId, uid) {
     });
     return true;
   });
+  if (processed) invalidateProductsAfterStockChange();
+  return processed;
 }
 
 async function commitCleanupBatches(references, commitSize = CLEANUP_WRITES_PER_BATCH) {

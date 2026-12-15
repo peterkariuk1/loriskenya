@@ -13,6 +13,8 @@ import {
 import { FiEdit, FiPlus, FiSearch } from "react-icons/fi";
 import { db } from "../../firebase/firebaseConfig.js";
 import ShopDeletionManager from "./ShopDeletionManager.jsx";
+import ReconcileStockTotals from "./ReconcileStockTotals.jsx";
+import { isSuperAdmin } from "../utils/adminAccess.js";
 import "../styles/shops.css";
 
 const createDefaultPermissions = () => ({
@@ -331,6 +333,7 @@ function Shops({ actor }) {
           </section>
 
           <div className="shops-main-column">
+            {isSuperAdmin(actor?.profile) && <ReconcileStockTotals />}
             <form className="shops-panel shops-form" onSubmit={saveShop}>
               <div className="shops-panel-heading">
                 <h2>{editingShopId ? "Shop settings" : "Create shop"}</h2>

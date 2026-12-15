@@ -11,6 +11,7 @@ import {
   where,
 } from "firebase/firestore";
 import { auth, db } from "../../firebase/firebaseConfig.js";
+import { applyTransferInTransaction, invalidateProductsAfterStockChange } from "../data/stockService.js";
 import { canTransferStock, isSuperAdmin } from "../utils/adminAccess.js";
 import { getStockTransferValidationError } from "../utils/stockTransfer.js";
 import { buildStockChangeSummary } from "../utils/stockConfirmation.js";
@@ -239,31 +240,22 @@ function StockTransferPanel({ product, actor }) {
           throw new Error("Source stock changed. Reload the product and enter a new quantity.");
         }
 
-        const fromAfter = fromBefore - review.quantity;
-        const toAfter = toBefore + review.quantity;
-        if (!Number.isSafeInteger(toAfter)) {
-          throw new Error("The destination quantity exceeds the supported whole-number range.");
-        }
         const timestamp = serverTimestamp();
-
-        transaction.set(sourceRef, {
-          shopId: sourceShop.id,
+        const transferPlan = applyTransferInTransaction(transaction, {
+          sourceRef,
+          destinationRef,
+          sourceSnapshot,
+          destinationSnapshot,
+          sourceShopId: sourceShop.id,
+          destinationShopId: destinationShop.id,
           productId: product.id,
-          quantity: fromAfter,
-          updatedAt: timestamp,
-          updatedBy: uid,
-          lastOperationType: "transfer_out",
-          lastOperationId: transferRef.id,
+          quantity: review.quantity,
+          operationId: transferRef.id,
+          uid,
+          timestamp,
         });
-        transaction.set(destinationRef, {
-          shopId: destinationShop.id,
-          productId: product.id,
-          quantity: toAfter,
-          updatedAt: timestamp,
-          updatedBy: uid,
-          lastOperationType: "transfer_in",
-          lastOperationId: transferRef.id,
-        });
+        const fromAfter = transferPlan.sourceAfter;
+        const toAfter = transferPlan.destinationAfter;
         transaction.set(transferRef, {
           productId: product.id,
           productName: product.name || "",
@@ -315,6 +307,8 @@ function StockTransferPanel({ product, actor }) {
         });
         return { fromAfter, toAfter };
       });
+
+      invalidateProductsAfterStockChange();
 
       setSourceQuantity(result.fromAfter);
       setDestinationQuantity(result.toAfter);

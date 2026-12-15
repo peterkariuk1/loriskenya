@@ -207,7 +207,7 @@ const Grid = () => {
         const productsData = orderedProducts.map((product) => ({
           ...product,
           price: product.price || 0,
-          inStock: product.inStock !== false,
+          inStock: isProductAvailable(product),
           name: product.name || "Unnamed Product",
           category: product.category || "Uncategorized",
         }));

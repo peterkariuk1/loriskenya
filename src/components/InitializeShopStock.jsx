@@ -6,11 +6,11 @@ import {
   orderBy,
   query,
   serverTimestamp,
-  where,
   writeBatch,
 } from "firebase/firestore";
 import { auth, db } from "../../firebase/firebaseConfig.js";
 import { isSuperAdmin } from "../utils/adminAccess.js";
+import { invalidateProductsAfterStockChange, seedShopStockInBatch } from "../data/stockService.js";
 import { planShopStockInitialization } from "../utils/shopStockInitialization.js";
 import { buildStockChangeSummary } from "../utils/stockConfirmation.js";
 import { getProductImage } from "../utils/productImage.js";
@@ -121,11 +121,9 @@ function InitializeShopStock({ actor }) {
       }
       const [productSnapshot, stockSnapshot] = await Promise.all([
         getDocs(collection(db, "products")),
-        getDocs(query(collection(db, "shop_stock"), where("shopId", "==", selectedShop.id))),
+        getDocs(collection(db, "shop_stock")),
       ]);
-      if (stockSnapshot.docs.some((stockDoc) => stockDoc.data().shopId !== selectedShop.id)) {
-        throw new Error("The stock query returned a record outside the selected shop.");
-      }
+      const stockRows = stockSnapshot.docs.map((stockDoc) => ({ id: stockDoc.id, ...stockDoc.data() }));
       const products = productSnapshot.docs.map((productDoc) => ({
         id: productDoc.id,
         ...productDoc.data(),
@@ -133,6 +131,7 @@ function InitializeShopStock({ actor }) {
       const plan = planShopStockInitialization({
         products,
         existingStockDocumentIds: stockSnapshot.docs.map((stockDoc) => stockDoc.id),
+        existingProductIds: stockRows.map((stockRow) => stockRow.productId),
         shop: selectedShop,
       });
       setPreview({
@@ -189,40 +188,23 @@ function InitializeShopStock({ actor }) {
         const timestamp = serverTimestamp();
         batchPlan.products.forEach((item) => {
           const movementRef = doc(collection(db, "stock_movements"));
-          const product = preview.products.find((candidate) => candidate.id === item.productId);
-          const productTotal = isValidStockQuantity(product?.stockQuantity)
-            ? product.stockQuantity
-            : 0;
-
-          batch.set(doc(db, "shop_stock", item.stockId), {
-            shopId: item.shopId,
-            productId: item.productId,
-            quantity: item.quantity,
-            updatedAt: timestamp,
-            updatedBy: auth.currentUser.uid,
-            lastOperationType: "migration",
-            lastOperationId: movementRef.id,
-          });
-          batch.set(movementRef, {
+          seedShopStockInBatch(batch, {
+            stockRef: doc(db, "shop_stock", item.stockId),
+            productRef: doc(db, "products", item.productId),
+            movementRef,
             shopId: item.shopId,
             shopName: item.shopName,
             productId: item.productId,
             productName: item.productName,
-            change: item.quantity,
-            previousQty: 0,
-            newQty: item.quantity,
-            productTotalBefore: productTotal,
-            productTotalAfter: productTotal,
-            type: "initial_stock",
-            note: "Initial stock migration from products.stockQuantity.",
-            createdBy: auth.currentUser.uid,
-            createdAt: timestamp,
-            operationId: movementRef.id,
+            quantity: item.quantity,
+            uid: auth.currentUser.uid,
+            timestamp,
           });
         });
 
         try {
           await batch.commit();
+          invalidateProductsAfterStockChange();
           createdProducts += batchPlan.products.length;
           createdUnits += batchPlan.products.reduce((sum, item) => sum + item.quantity, 0);
         } catch (error) {

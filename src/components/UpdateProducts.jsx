@@ -19,6 +19,7 @@ import { FiSearch, FiEdit, FiTrash2, FiAlertTriangle, FiPrinter } from 'react-ic
 import { getStockQuantity, getStockLabel } from '../utils/inventory';
 import { buildInventoryViewProducts, buildShopStockBreakdown } from '../utils/shopInventory.js';
 import { invalidateProducts } from '../data/productStore.js';
+import { applyStockAddInTransaction, applyStockRemovalInTransaction } from '../data/stockService.js';
 import ProductEditModal from './ProductEditModal.jsx';
 import ProductPrintDialog from './ProductPrintDialog.jsx';
 import { canPrintProducts, isSuperAdmin, productPermissions } from '../utils/adminAccess.js';
@@ -523,30 +524,22 @@ function UpdateProducts({ onAddProduct, actor }) {
         if (previousQty !== stockConfirmation?.changes[0]?.before) {
           throw new Error('Shop stock changed after review. Reload the product and review the adjustment again.');
         }
-        const newQty = previousQty + change;
-        if (newQty < 0) throw new Error('The removal cannot exceed this shop’s quantity.');
-        const productTotalAfter = productTotalBefore + change;
-        if (!Number.isSafeInteger(productTotalAfter) || productTotalAfter < 0) {
-          throw new Error('The product total cannot be reduced below zero.');
-        }
         const timestamp = serverTimestamp();
-
-        transaction.update(productRef, {
-          stockQuantity: productTotalAfter,
-          inStock: productTotalAfter > 0,
-          stockOperationType: 'adjustment',
-          stockOperationId: movementRef.id,
-          updatedAt: timestamp,
-        });
-        transaction.set(stockRef, {
-          shopId: activeAdjustmentShopId,
+        const applyAdjustment = change > 0 ? applyStockAddInTransaction : applyStockRemovalInTransaction;
+        const stockPlan = applyAdjustment(transaction, {
+          productRef,
+          stockRef,
+          productSnapshot,
+          stockSnapshot,
           productId: selectedProduct.id,
-          quantity: newQty,
-          updatedAt: timestamp,
-          updatedBy: uid,
-          lastOperationType: 'adjustment',
-          lastOperationId: movementRef.id,
+          shopId: activeAdjustmentShopId,
+          quantity: Math.abs(change),
+          operationId: movementRef.id,
+          uid,
+          timestamp,
         });
+        const newQty = stockPlan.nextShopQuantity;
+        const productTotalAfter = stockPlan.nextProductTotal;
         transaction.set(movementRef, {
           shopId: activeAdjustmentShopId,
           shopName,

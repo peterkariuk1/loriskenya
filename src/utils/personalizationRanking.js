@@ -1,4 +1,5 @@
 import { VECTOR_VERSION } from "./productVector.js";
+import { isProductAvailable } from "./inventory.js";
 import {
   ADD_TO_CART_WEIGHT,
   BEST_SELLER_BOOST,
@@ -58,7 +59,7 @@ export const getSectionOrder = (snapshot = getInterestSnapshot()) => {
     .map(({ section }) => section);
 };
 
-const isAvailable = (product) => product?.inStock !== false && Number(product?.stockQuantity) > 0;
+const isAvailable = isProductAvailable;
 
 const prioritizeAvailability = (products) => [
   ...products.filter(isAvailable),

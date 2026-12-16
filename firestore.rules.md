@@ -543,6 +543,7 @@ service cloud.firestore {
       let path = stockPath(currentShopId(), productId);
       let oldShopQty = exists(path) ? get(path).data.quantity : 0;
       let newShopQty = existsAfter(path) ? getAfter(path).data.quantity : 0;
+      let oldProductQty = resource.data.get("stockQuantity", 0);
       return isShopAdmin()
         && hasProductPermission("editStock")
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -554,7 +555,8 @@ service cloud.firestore {
         && request.resource.data.inStock is bool
         && request.resource.data.inStock == (request.resource.data.stockQuantity > 0)
         && request.resource.data.updatedAt is timestamp
-        && (request.resource.data.stockQuantity - resource.data.stockQuantity)
+        && oldProductQty is number
+        && (request.resource.data.stockQuantity - oldProductQty)
           == (newShopQty - oldShopQty);
     }
 
@@ -689,8 +691,8 @@ service cloud.firestore {
               movementId, movement.shopId, movement.productId, movement.previousQty, movement.newQty
             ))
             && existsAfter(productPath(movement.productId))
-            && getAfter(productPath(movement.productId)).data.stockQuantity == movement.productTotalAfter
-            && get(productPath(movement.productId)).data.stockQuantity == movement.productTotalBefore
+            && getAfter(productPath(movement.productId)).data.get("stockQuantity", 0) == movement.productTotalAfter
+            && get(productPath(movement.productId)).data.get("stockQuantity", 0) == movement.productTotalBefore
             && movement.change == movement.productTotalAfter - movement.productTotalBefore
           ||
           (movement.type == "sale"
@@ -1257,6 +1259,15 @@ For positive create tests, use timestamp values for both time fields and a match
 | Active shop admin with `products.editStock == false` | get own shop document | `/shop_stock/shop-a__product-a` | — | Deny |
 | Active shop admin with `products.editStock == true` | list | `/shop_stock` | Query `shopId == "shop-a"` | Allow |
 | Active shop admin with `products.editStock == true` | list | `/shop_stock` | Query `shopId == "shop-b"` | Deny |
+
+### Stock adjustment transaction cases
+
+Use an active shop admin with `users/uid = { role: "admin", shopId: "shop-a" }`, `shops/shop-a.active == true`, and `shops/shop-a.permissions.products.editStock == true`. The transaction atomically updates the product aggregate, creates the deterministic shop stock record, and creates its matching movement.
+
+| Actor | Operation | Path | Body | Expected |
+| --- | --- | --- | --- | --- |
+| Active shop admin with stock permission | transaction update + create + create | `/products/product-a`, `/shop_stock/shop-a__product-a`, `/stock_movements/movement-a` | Existing product has no `stockQuantity`; set product `stockQuantity: 2`, `inStock: true`, `updatedAt: timestamp`; create stock `{ shopId: "shop-a", productId: "product-a", quantity: 2, updatedAt: timestamp, updatedBy: "uid", lastOperationType: "adjustment", lastOperationId: "movement-a" }`; create matching movement with `previousQty: 0`, `newQty: 2`, `change: 2`, `productTotalBefore: 0`, `productTotalAfter: 2`, `type: "Restock/Add"`, `operationId: "movement-a"`, `createdBy: "uid"`, and timestamp fields | Allow; a missing product aggregate is treated as zero |
+| Active shop admin with stock permission | transaction as above, but movement `productTotalBefore: 1` | Same paths | Mismatched prior aggregate | Deny |
 ### Super-admin zero-stock reset cases
 
 For these cases, authenticate as a super admin and prepare an atomic transaction with an existing product document, a stock document, and its matching movement document.

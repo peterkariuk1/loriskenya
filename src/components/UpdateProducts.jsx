@@ -555,6 +555,12 @@ function UpdateProducts({ onAddProduct, actor }) {
           ...diagnosticContext,
           attempt: transactionAttempt,
           productExists: productSnapshot.exists(),
+          productHasStockQuantityField: productSnapshot.exists()
+            ? Object.prototype.hasOwnProperty.call(productSnapshot.data(), 'stockQuantity')
+            : false,
+          productRawStockQuantity: productSnapshot.exists()
+            ? productSnapshot.data().stockQuantity ?? null
+            : null,
           productStockQuantity: productSnapshot.exists()
             ? getStockQuantity(productSnapshot.data())
             : null,

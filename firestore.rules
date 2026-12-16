@@ -534,6 +534,7 @@ service cloud.firestore {
       let path = stockPath(currentShopId(), productId);
       let oldShopQty = exists(path) ? get(path).data.quantity : 0;
       let newShopQty = existsAfter(path) ? getAfter(path).data.quantity : 0;
+      let oldProductQty = resource.data.get("stockQuantity", 0);
       return isShopAdmin()
         && hasProductPermission("editStock")
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -545,7 +546,8 @@ service cloud.firestore {
         && request.resource.data.inStock is bool
         && request.resource.data.inStock == (request.resource.data.stockQuantity > 0)
         && request.resource.data.updatedAt is timestamp
-        && (request.resource.data.stockQuantity - resource.data.stockQuantity)
+        && oldProductQty is number
+        && (request.resource.data.stockQuantity - oldProductQty)
           == (newShopQty - oldShopQty);
     }
 
@@ -680,8 +682,8 @@ service cloud.firestore {
               movementId, movement.shopId, movement.productId, movement.previousQty, movement.newQty
             ))
             && existsAfter(productPath(movement.productId))
-            && getAfter(productPath(movement.productId)).data.stockQuantity == movement.productTotalAfter
-            && get(productPath(movement.productId)).data.stockQuantity == movement.productTotalBefore
+            && getAfter(productPath(movement.productId)).data.get("stockQuantity", 0) == movement.productTotalAfter
+            && get(productPath(movement.productId)).data.get("stockQuantity", 0) == movement.productTotalBefore
             && movement.change == movement.productTotalAfter - movement.productTotalBefore
           ||
           (movement.type == "sale"

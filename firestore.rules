@@ -1095,8 +1095,8 @@ service cloud.firestore {
           || (isShopAdmin()
             && hasProductPermission("editStock")
             && (
-              resource.data.get("shopId", "") == currentShopId()
-              || stockId.matches("^" + currentShopId() + "__.+$")
+              stockId.matches("^" + currentShopId() + "__.+$")
+              || resource.data.get("shopId", "") == currentShopId()
             ));
       }
 

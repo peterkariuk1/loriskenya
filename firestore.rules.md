@@ -1104,8 +1104,8 @@ service cloud.firestore {
           || (isShopAdmin()
             && hasProductPermission("editStock")
             && (
-              resource.data.get("shopId", "") == currentShopId()
-              || stockId.matches("^" + currentShopId() + "__.+$")
+              stockId.matches("^" + currentShopId() + "__.+$")
+              || resource.data.get("shopId", "") == currentShopId()
             ));
       }
 
@@ -1252,7 +1252,7 @@ For positive create tests, use timestamp values for both time fields and a match
 | Actor | Operation | Path | Body | Expected |
 | --- | --- | --- | --- | --- |
 | Active shop admin with `products.editStock == true` | get, document exists | `/shop_stock/shop-a__product-a` | Existing record belongs to `shop-a` | Allow |
-| Active shop admin with `products.editStock == true` | get, document missing (new zero-stock row) | `/shop_stock/shop-a__product-a` | — | Allow |
+| Active shop admin with `products.editStock == true` | get, document missing (new zero-stock row) | `/shop_stock/shop-a__product-a` | — | Allow; the deterministic shop-prefixed ID is checked before reading `resource.data` |
 | Active shop admin with `products.editStock == true` | get another shop's document | `/shop_stock/shop-b__product-a` | — | Deny |
 | Active shop admin with `products.editStock == false` | get own shop document | `/shop_stock/shop-a__product-a` | — | Deny |
 | Active shop admin with `products.editStock == true` | list | `/shop_stock` | Query `shopId == "shop-a"` | Allow |
@@ -1275,11 +1275,12 @@ A one-product add/remove transaction performs **2 client reads** (`products/{pro
 No composite index is needed for customer queries (`pos_customers.shopId`), product lists ordered only by name, or the reset tool’s full collection scans and direct document transactions. The app has these compound query shapes; create the listed indexes if Firebase returns a missing-index link:
 
 1. In Firebase Console, open **Firestore Database → Indexes → Composite → Create index**. Collection `orders`, fields `shopId` **Ascending** and `orderMethod` **Ascending**, query scope **Collection**. This supports the customer page sales-history query.
-2. Create a second `orders` index with `shopId` **Ascending**, `orderMethod` **Ascending**, and `createdAt` **Descending**, scope **Collection**. This supports shop POS history queries (including the dashboard limit query).
-3. Create `stock_movements`: `shopId` **Ascending**, `createdAt` **Descending**, scope **Collection**. This supports shop dashboard activity.
-4. Create `stock_movements`: `productId` **Ascending**, `createdAt` **Descending**, scope **Collection**. This supports all-shop product movement history.
-5. Create `stock_movements`: `productId` **Ascending**, `shopId` **Ascending**, `createdAt` **Descending**, scope **Collection**. This supports shop-scoped product movement history.
-6. Create `stock_transfers`: `fromShopId` **Ascending**, `createdAt` **Descending**, scope **Collection**, and repeat with `toShopId` **Ascending**, `createdAt` **Descending**. If users filter transfers by a date range, add `createdAt` **Ascending** after the shop field in each index and follow the exact missing-index link Firebase returns.
+2. For **POS Sales Today**, create `orders` with `orderMethod` **Ascending**, `shopId` **Ascending**, and `createdAt` **Ascending**, scope **Collection**. This supports the shop dashboard date range query; Firebase’s missing-index link may show the equality fields in this order.
+3. For **All Sales** and **Recent Orders**, create `orders` with `orderMethod` **Ascending**, `shopId` **Ascending**, and `createdAt` **Descending**, scope **Collection**. This supports shop POS history queries and the dashboard limit query.
+4. Create `stock_movements`: `shopId` **Ascending**, `createdAt` **Descending**, scope **Collection**. This supports shop dashboard activity and must be **Enabled** before retrying.
+5. Create `stock_movements`: `productId` **Ascending**, `createdAt` **Descending**, scope **Collection**. This supports all-shop product movement history.
+6. Create `stock_movements`: `productId` **Ascending**, `shopId` **Ascending**, `createdAt` **Descending**, scope **Collection**. This supports shop-scoped product movement history.
+7. Create `stock_transfers`: `fromShopId` **Ascending**, `createdAt` **Descending**, scope **Collection**, and repeat with `toShopId` **Ascending**, `createdAt` **Descending**. If users filter transfers by a date range, add `createdAt` **Ascending** after the shop field in each index and follow the exact missing-index link Firebase returns.
 
 In each case, select **Create** and wait for the index status to become **Enabled** before retrying. Equality filters are ascending; the timestamp sort is descending. Firestore may suggest an equivalent index from its error link; use that suggestion if it differs for a specific range query.
 

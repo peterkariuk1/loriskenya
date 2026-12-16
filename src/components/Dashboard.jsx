@@ -88,27 +88,33 @@ const Dashboard = ({ onNavigateToTab, actor }) => {
     setMovementsError(null);
     const loadRecentActivity = async () => {
       try {
-        const [shopsSnapshot, movementsSnapshot] = await Promise.all([
+        const [shopsSnapshot, movementsResult] = await Promise.all([
           superAdmin ? getDocs(collection(db, 'shops')) : Promise.resolve(null),
           getDocs(query(
             collection(db, 'stock_movements'),
             ...(!superAdmin ? [where('shopId', '==', shopId)] : []),
             orderBy('createdAt', 'desc'),
             limit(10)
-          )),
+          )).then((snapshot) => ({ snapshot }), (error) => ({ error })),
         ]);
         if (!active) return;
         const existingShopIds = new Set((shopsSnapshot?.docs || []).map((shopDoc) => shopDoc.id));
-        setStockMovements(movementsSnapshot.docs.map((item) => {
-          const movement = { id: item.id, ...item.data() };
-          return {
-            ...movement,
-            shopDisplayName: superAdmin
-              ? getShopDisplayName(movement.shopId, movement.shopName, existingShopIds)
-              : movement.shopName || actor?.shop?.name || '',
-          };
-        }));
-        setMovementsError(null);
+        if (movementsResult.error) {
+          console.error('Error fetching recent stock movements:', movementsResult.error);
+          setStockMovements([]);
+          setMovementsError(movementsResult.error);
+        } else {
+          setStockMovements(movementsResult.snapshot.docs.map((item) => {
+            const movement = { id: item.id, ...item.data() };
+            return {
+              ...movement,
+              shopDisplayName: superAdmin
+                ? getShopDisplayName(movement.shopId, movement.shopName, existingShopIds)
+                : movement.shopName || actor?.shop?.name || '',
+            };
+          }));
+          setMovementsError(null);
+        }
         const recentOrdersQuery = query(
           collection(db, 'orders'),
           ...(!superAdmin ? [where('shopId', '==', shopId), where('orderMethod', '==', 'pos')] : []),

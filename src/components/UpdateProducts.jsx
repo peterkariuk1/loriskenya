@@ -421,11 +421,27 @@ function UpdateProducts({ onAddProduct, actor }) {
         id: movementDoc.id,
         ...movementDoc.data(),
       }));
+      console.info('[StockHistory] query succeeded', {
+        productId: product.id,
+        shopId: historyShopId || 'all',
+        resultCount: loadedMovements.length,
+        hasMore: loadedMovements.length === 50,
+      });
       setMovements((current) => replace ? loadedMovements : [...current, ...loadedMovements]);
       setMovementCursor(snapshot.docs[snapshot.docs.length - 1] || null);
       setMovementHasMore(snapshot.docs.length === 50);
       setMovementError('');
     } catch (error) {
+      console.error('[StockHistory] query failed', {
+        productId: product.id,
+        shopId: historyShopId || 'all',
+        collection: 'stock_movements',
+        filters: { productId: product.id, ...(historyShopId ? { shopId: historyShopId } : {}) },
+        orderBy: { field: 'createdAt', direction: 'desc' },
+        limit: 50,
+        code: error?.code || 'unknown-error',
+        message: error?.message || String(error),
+      });
       setMovementError(error);
     } finally {
       setMovementLoading(false);
@@ -501,6 +517,7 @@ function UpdateProducts({ onAddProduct, actor }) {
     setMovementSaving(true);
     setMovementSaveError('');
     let operationStage = 'reading the product and shop stock';
+    let transactionAttempt = 0;
     try {
       const uid = auth.currentUser?.uid;
       if (!uid) throw new Error('Your sign-in session could not be verified.');
@@ -511,11 +528,38 @@ function UpdateProducts({ onAddProduct, actor }) {
       const shopName = inventoryShops.find((shop) => shop.id === activeAdjustmentShopId)?.name
         || actor?.shop?.name
         || 'Unknown shop';
+      const diagnosticContext = {
+        uid,
+        actorShopId: actor?.shop?.id || null,
+        targetShopId: activeAdjustmentShopId,
+        productId: selectedProduct.id,
+        productPath: `products/${selectedProduct.id}`,
+        stockPath: `shop_stock/${activeAdjustmentShopId}__${selectedProduct.id}`,
+        movementPath: `stock_movements/${movementRef.id}`,
+        operationType: stockForm.type,
+        change,
+      };
+      console.info('[StockAdjustment] starting transaction', diagnosticContext);
       const result = await runTransaction(db, async (transaction) => {
+        transactionAttempt += 1;
+        operationStage = 'reading product and shop stock in transaction';
         const [productSnapshot, stockSnapshot] = await Promise.all([
           transaction.get(productRef),
           transaction.get(stockRef),
         ]);
+        console.info('[StockAdjustment] transaction reads completed', {
+          ...diagnosticContext,
+          attempt: transactionAttempt,
+          productExists: productSnapshot.exists(),
+          productStockQuantity: productSnapshot.exists()
+            ? getStockQuantity(productSnapshot.data())
+            : null,
+          stockExists: stockSnapshot.exists(),
+          stockDocumentShopId: stockSnapshot.exists() ? stockSnapshot.data().shopId : null,
+          stockDocumentProductId: stockSnapshot.exists() ? stockSnapshot.data().productId : null,
+          stockQuantity: stockSnapshot.exists() ? stockSnapshot.data().quantity : 0,
+        });
+        operationStage = 'validating the product and shop stock';
         if (!productSnapshot.exists()) throw new Error('The product no longer exists.');
         const productTotalBefore = getStockQuantity(productSnapshot.data());
         const previousQty = stockSnapshot.exists() ? Number(stockSnapshot.data().quantity) : 0;
@@ -525,7 +569,7 @@ function UpdateProducts({ onAddProduct, actor }) {
         if (previousQty !== stockConfirmation?.changes[0]?.before) {
           throw new Error('Shop stock changed after review. Reload the product and review the adjustment again.');
         }
-        operationStage = 'validating and committing the stock, product total, and movement';
+        operationStage = 'preparing transaction writes';
         const timestamp = serverTimestamp();
         const applyAdjustment = change > 0 ? applyStockAddInTransaction : applyStockRemovalInTransaction;
         const stockPlan = applyAdjustment(transaction, {
@@ -558,7 +602,22 @@ function UpdateProducts({ onAddProduct, actor }) {
           createdAt: timestamp,
           operationId: movementRef.id,
         });
+        console.info('[StockAdjustment] transaction writes queued', {
+          ...diagnosticContext,
+          attempt: transactionAttempt,
+          previousShopQuantity: previousQty,
+          nextShopQuantity: newQty,
+          previousProductTotal: productTotalBefore,
+          nextProductTotal: productTotalAfter,
+        });
+        operationStage = 'committing transaction writes';
         return { previousQty, newQty, productTotalAfter };
+      });
+      console.info('[StockAdjustment] transaction committed', {
+        ...diagnosticContext,
+        previousShopQuantity: result.previousQty,
+        nextShopQuantity: result.newQty,
+        nextProductTotal: result.productTotalAfter,
       });
       invalidateProducts();
 
@@ -594,6 +653,21 @@ function UpdateProducts({ onAddProduct, actor }) {
       setStockForm({ type: 'Restock/Add', amount: '', note: '' });
       return `Updated ${selectedProduct.name} at ${shopName}: ${result.previousQty} → ${result.newQty} units.`;
     } catch (error) {
+      console.error('[StockAdjustment] transaction failed', {
+        uid: auth.currentUser?.uid || null,
+        actorShopId: actor?.shop?.id || null,
+        targetShopId: activeAdjustmentShopId,
+        productId: selectedProduct?.id || null,
+        stockPath: selectedProduct
+          ? `shop_stock/${activeAdjustmentShopId}__${selectedProduct.id}`
+          : null,
+        operationType: stockForm.type,
+        change,
+        attemptCount: transactionAttempt,
+        stage: operationStage,
+        code: error?.code || 'unknown-error',
+        message: error?.message || String(error),
+      });
       const contextualError = new Error(
         `${error.message || 'The stock operation was rejected.'} Failed while ${operationStage}.`,
       );

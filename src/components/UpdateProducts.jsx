@@ -530,8 +530,12 @@ function UpdateProducts({ onAddProduct, actor }) {
         || 'Unknown shop';
       const diagnosticContext = {
         uid,
+        actorRole: actor?.profile?.role || null,
         actorShopId: actor?.shop?.id || null,
         targetShopId: activeAdjustmentShopId,
+        actorShopMatchesTarget: actor?.shop?.id === activeAdjustmentShopId,
+        actorShopActive: actor?.shop?.active ?? null,
+        actorCanEditStock: actor?.shop?.permissions?.products?.editStock === true,
         productId: selectedProduct.id,
         productPath: `products/${selectedProduct.id}`,
         stockPath: `shop_stock/${activeAdjustmentShopId}__${selectedProduct.id}`,
@@ -655,8 +659,12 @@ function UpdateProducts({ onAddProduct, actor }) {
     } catch (error) {
       console.error('[StockAdjustment] transaction failed', {
         uid: auth.currentUser?.uid || null,
+        actorRole: actor?.profile?.role || null,
         actorShopId: actor?.shop?.id || null,
         targetShopId: activeAdjustmentShopId,
+        actorShopMatchesTarget: actor?.shop?.id === activeAdjustmentShopId,
+        actorShopActive: actor?.shop?.active ?? null,
+        actorCanEditStock: actor?.shop?.permissions?.products?.editStock === true,
         productId: selectedProduct?.id || null,
         stockPath: selectedProduct
           ? `shop_stock/${activeAdjustmentShopId}__${selectedProduct.id}`

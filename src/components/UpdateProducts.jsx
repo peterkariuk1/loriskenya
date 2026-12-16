@@ -518,6 +518,8 @@ function UpdateProducts({ onAddProduct, actor }) {
     setMovementSaveError('');
     let operationStage = 'reading the product and shop stock';
     let transactionAttempt = 0;
+    let transactionReadDiagnostics = null;
+    let transactionWriteDiagnostics = null;
     try {
       const uid = auth.currentUser?.uid;
       if (!uid) throw new Error('Your sign-in session could not be verified.');
@@ -551,7 +553,7 @@ function UpdateProducts({ onAddProduct, actor }) {
           transaction.get(productRef),
           transaction.get(stockRef),
         ]);
-        console.info('[StockAdjustment] transaction reads completed', {
+        transactionReadDiagnostics = {
           ...diagnosticContext,
           attempt: transactionAttempt,
           productExists: productSnapshot.exists(),
@@ -568,7 +570,8 @@ function UpdateProducts({ onAddProduct, actor }) {
           stockDocumentShopId: stockSnapshot.exists() ? stockSnapshot.data().shopId : null,
           stockDocumentProductId: stockSnapshot.exists() ? stockSnapshot.data().productId : null,
           stockQuantity: stockSnapshot.exists() ? stockSnapshot.data().quantity : 0,
-        });
+        };
+        console.info('[StockAdjustment] transaction reads completed', transactionReadDiagnostics);
         operationStage = 'validating the product and shop stock';
         if (!productSnapshot.exists()) throw new Error('The product no longer exists.');
         const productTotalBefore = getStockQuantity(productSnapshot.data());
@@ -612,14 +615,15 @@ function UpdateProducts({ onAddProduct, actor }) {
           createdAt: timestamp,
           operationId: movementRef.id,
         });
-        console.info('[StockAdjustment] transaction writes queued', {
+        transactionWriteDiagnostics = {
           ...diagnosticContext,
           attempt: transactionAttempt,
           previousShopQuantity: previousQty,
           nextShopQuantity: newQty,
           previousProductTotal: productTotalBefore,
           nextProductTotal: productTotalAfter,
-        });
+        };
+        console.info('[StockAdjustment] transaction writes queued', transactionWriteDiagnostics);
         operationStage = 'committing transaction writes';
         return { previousQty, newQty, productTotalAfter };
       });
@@ -679,6 +683,8 @@ function UpdateProducts({ onAddProduct, actor }) {
         change,
         attemptCount: transactionAttempt,
         stage: operationStage,
+        transactionReads: transactionReadDiagnostics,
+        transactionWrites: transactionWriteDiagnostics,
         code: error?.code || 'unknown-error',
         message: error?.message || String(error),
       });

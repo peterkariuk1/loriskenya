@@ -88,6 +88,7 @@ function Sales({ actor }) {
   const [stockConfirmation, setStockConfirmation] = useState(null);
   const [dataLoading, setDataLoading] = useState(true);
   const [dataError, setDataError] = useState(null);
+  const [customerLookupError, setCustomerLookupError] = useState(null);
   const [message, setMessage] = useState(null);
   const [lastSale, setLastSale] = useState(null);
   const salesPageRef = useRef(null);
@@ -110,6 +111,7 @@ function Sales({ actor }) {
   const loadData = useCallback(async (requestedShopId = "") => {
     setDataLoading(true);
     setDataError(null);
+    setCustomerLookupError(null);
     try {
       let nextShops = [];
       if (superAdmin) {
@@ -127,14 +129,40 @@ function Sales({ actor }) {
         || actor?.shop?.id
         || (superAdmin ? nextShops.find((shop) => shop.isMain)?.id || nextShops[0]?.id : "");
       const [productSnapshot, customerSnapshot, stockSnapshot] = await Promise.all([
-        getDocs(query(collection(db, "products"), orderBy("name"))),
+        getDocs(query(collection(db, "products"), orderBy("name"))).catch((error) => {
+          console.error('[POSData] products query failed', {
+            collection: 'products', orderBy: { field: 'name', direction: 'asc' },
+            code: error?.code || 'unknown-error', message: error?.message || String(error),
+          });
+          throw error;
+        }),
         shopId && canManageCustomers
           ? getDocs(query(collection(db, "pos_customers"), where("shopId", "==", shopId)))
-          : Promise.resolve(null),
+            .then((snapshot) => ({ snapshot, error: null }))
+            .catch((error) => ({ snapshot: null, error }))
+          : Promise.resolve({ snapshot: null, error: null }),
         shopId
-          ? getDocs(query(collection(db, "shop_stock"), where("shopId", "==", shopId)))
+          ? getDocs(query(collection(db, "shop_stock"), where("shopId", "==", shopId))).catch((error) => {
+            console.error('[POSData] shop stock query failed', {
+              collection: 'shop_stock', shopId, filters: { shopId },
+              code: error?.code || 'unknown-error', message: error?.message || String(error),
+            });
+            throw error;
+          })
           : Promise.resolve(null),
       ]);
+      if (customerSnapshot.error) {
+        console.error('[POSData] customer list query failed', {
+          collection: 'pos_customers', shopId, customerPermission: canManageCustomers,
+          filters: { shopId },
+          code: customerSnapshot.error?.code || 'unknown-error',
+          message: customerSnapshot.error?.message || String(customerSnapshot.error),
+        });
+        setCustomers([]);
+        setCustomerLookupError(customerSnapshot.error);
+      } else {
+        setCustomerLookupError(null);
+      }
       const rawProducts = productSnapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
       const nextStockRows = stockSnapshot?.docs.map((item) => ({ id: item.id, ...item.data() })) || [];
       setProducts(buildInventoryViewProducts(rawProducts, nextStockRows, {
@@ -143,7 +171,7 @@ function Sales({ actor }) {
       }));
       setStockRows(nextStockRows);
       setSelectedShopId(shopId);
-      setCustomers(customerSnapshot?.docs.map((item) => {
+      setCustomers(customerSnapshot.snapshot?.docs.map((item) => {
         const data = item.data();
         const [firstName = "", ...nameParts] = String(data.name || "").trim().split(/\s+/);
         return {
@@ -155,7 +183,14 @@ function Sales({ actor }) {
         };
       }) || []);
     } catch (error) {
-      console.error("Unable to load POS data:", error);
+      console.error("Unable to load POS data:", {
+        shopId: requestedShopId || actor?.shop?.id || null,
+        actorRole: actor?.profile?.role || null,
+        customerPermission: actor?.shop?.permissions?.customers === true,
+        stockPermission: actor?.shop?.permissions?.products?.editStock === true,
+        code: error?.code || 'unknown-error',
+        message: error?.message || String(error),
+      });
       setDataError(error);
     } finally {
       setDataLoading(false);
@@ -304,8 +339,18 @@ function Sales({ actor }) {
       setNewCustomerName("");
       setMessage({ type: "success", text: "Customer registered and selected." });
     } catch (error) {
-      console.error("Unable to register POS customer:", error);
-      setMessage({ type: "error", text: "Customer could not be registered." });
+      console.error("Unable to register POS customer:", {
+        shopId: selectedShopId,
+        customerPath: selectedShopId ? `pos_customers/${selectedShopId}__${normalizedPhone}` : null,
+        actorRole: actor?.profile?.role || null,
+        customerPermission: actor?.shop?.permissions?.customers === true,
+        code: error?.code || 'unknown-error',
+        message: error?.message || String(error),
+      });
+      setMessage({
+        type: "error",
+        text: `Customer could not be registered (${error?.code || 'unknown-error'}).`,
+      });
     }
   };
 
@@ -636,6 +681,7 @@ function Sales({ actor }) {
         <aside className="sales-cart">
           <h3><FiShoppingCart /> Current Sale</h3>
           <div className="customer-field"><label htmlFor="pos-phone">Customer WhatsApp / phone</label><input id="pos-phone" inputMode="numeric" maxLength={10} value={phone} onChange={handlePhoneChange} placeholder="Use 07... or 01..." /><small>Enter exactly 10 digits starting with 07 or 01.</small>
+            {customerLookupError && <small className="discount-error" role="alert">Saved customer lookup failed ({customerLookupError.code || "unknown-error"}). You can still complete this sale as a walk-in.</small>}
             {matchingCustomers.length > 0 && <div className="customer-suggestions">{matchingCustomers.map((customer) => <button type="button" key={customer.id} onClick={() => selectCustomer(customer)}>{customer.firstName} {customer.secondName || customer.lastName || ""}<small>{customer.whatsappNumber || customer.phone}</small></button>)}</div>}
             {canManageCustomers && !dataLoading && !dataError && customers.length === 0 && <small>No customers yet for {shops.find((shop) => shop.id === selectedShopId)?.name || actor?.shop?.name || "this shop"}. Add the first customer by entering their phone above.</small>}
             {phone && !selectedCustomer && matchingCustomers.length === 0 && <div className="new-customer">{canManageCustomers && <><input value={newCustomerName} onChange={(event) => setNewCustomerName(event.target.value)} placeholder="Optional customer name" /><button type="button" onClick={registerCustomer}>Register customer</button></>}<small>Or continue as a walk-in.</small></div>}

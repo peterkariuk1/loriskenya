@@ -105,7 +105,7 @@ export function buildStockChangeSummary({
     throw new Error("A stock confirmation needs at least one affected product.");
   }
   const reduction = normalizedChanges.some((change) => change.change < 0);
-  const largeChanges = normalizedChanges.filter((change) => (
+  const largeChanges = type === "sale" ? [] : normalizedChanges.filter((change) => (
     Math.abs(change.change) > 100 || (change.before > 0 && change.after === 0)
   ));
 

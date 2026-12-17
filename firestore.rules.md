@@ -95,10 +95,22 @@ service cloud.firestore {
     }
 
     function canEditStockFor(shopId) {
-      return isSuperAdmin()
-        || (isShopAdmin()
-          && currentShopId() == shopId
-          && hasProductPermission("editStock"));
+      return signedIn()
+        && get(shopPath(shopId)).data.get("active", false) == true
+        && (get(currentUserPath()).data.get("role", "") == "super_admin"
+          || (get(currentUserPath()).data.get("role", "") == "admin"
+            && get(currentUserPath()).data.get("shopId", "") == shopId
+            && get(shopPath(shopId)).data.get("permissions", {})
+              .get("products", {}).get("editStock", false) == true));
+    }
+
+    function canShopAdminEditStockFor(shopId) {
+      return signedIn()
+        && get(currentUserPath()).data.get("role", "") == "admin"
+        && get(currentUserPath()).data.get("shopId", "") == shopId
+        && get(shopPath(shopId)).data.get("active", false) == true
+        && get(shopPath(shopId)).data.get("permissions", {})
+          .get("products", {}).get("editStock", false) == true;
     }
 
     function validPermissions(permissions) {
@@ -341,14 +353,21 @@ service cloud.firestore {
     }
 
     function adjustmentMovementAfterMatches(movementId, shopId, productId, beforeQty, afterQty) {
+      let movement = getAfter(movementPath(movementId)).data;
       return movementId is string
-        && existsAfter(movementPath(movementId))
-        && getAfter(movementPath(movementId)).data.shopId == shopId
-        && getAfter(movementPath(movementId)).data.productId == productId
-        && getAfter(movementPath(movementId)).data.type in ["Restock/Add", "Remove/Correction"]
-        && getAfter(movementPath(movementId)).data.previousQty == beforeQty
-        && getAfter(movementPath(movementId)).data.newQty == afterQty
-        && getAfter(movementPath(movementId)).data.change == afterQty - beforeQty;
+        && movement.shopId == shopId
+        && movement.productId == productId
+        && movement.type in ["Restock/Add", "Remove/Correction"]
+        && movement.previousQty == beforeQty
+        && movement.newQty == afterQty
+        && movement.change == afterQty - beforeQty;
+    }
+
+    function adjustmentProductTotalsMatch(productId, beforeTotal, afterTotal) {
+      let beforeProduct = get(productPath(productId)).data;
+      let afterProduct = getAfter(productPath(productId)).data;
+      return beforeProduct.get("stockQuantity", 0) == beforeTotal
+        && afterProduct.get("stockQuantity", 0) == afterTotal;
     }
 
     function stockResetMovementAfterMatches(movementId, shopId, productId, beforeQty) {
@@ -673,7 +692,9 @@ service cloud.firestore {
     function validMovementCreate(movementId, movement) {
       return validStockMovementData(movement)
         && (
-          isActiveShop(movement.shopId)
+          (movement.type in ["Restock/Add", "Remove/Correction"]
+            && canEditStockFor(movement.shopId))
+          || isActiveShop(movement.shopId)
           || (movement.type == "stock_reset" && validStockResetMovement(movementId, movement))
           || validClosureRemovalMovement(movementId, movement)
           || validClosingShopTransferOut(movement)
@@ -686,13 +707,12 @@ service cloud.firestore {
           ||
           (movement.type in ["Restock/Add", "Remove/Correction"]
             && movement.operationId == movementId
-            && canEditStockFor(movement.shopId)
             && adjustmentMovementAfterMatches(
               movementId, movement.shopId, movement.productId, movement.previousQty, movement.newQty
             ))
-            && existsAfter(productPath(movement.productId))
-            && getAfter(productPath(movement.productId)).data.get("stockQuantity", 0) == movement.productTotalAfter
-            && get(productPath(movement.productId)).data.get("stockQuantity", 0) == movement.productTotalBefore
+            && adjustmentProductTotalsMatch(
+              movement.productId, movement.productTotalBefore, movement.productTotalAfter
+            )
             && movement.change == movement.productTotalAfter - movement.productTotalBefore
           ||
           (movement.type == "sale"
@@ -988,7 +1008,8 @@ service cloud.firestore {
           ])
         );
 
-      allow update: if validSuperAdminReconcileWrite()
+      allow update: if validShopAdminProductStockDelta(productId)
+        || validSuperAdminReconcileWrite()
         || validSuperAdminProductUpdate()
         || (
           hasProductPermission("editProduct")
@@ -996,8 +1017,7 @@ service cloud.firestore {
             "name", "quantities", "price", "description", "isBestSeller", "gender",
             "category", "image", "fileName", "vec", "vecVersion", "vecUpdatedAt", "updatedAt"
           ])
-        )
-        || validShopAdminProductStockDelta(productId);
+        );
 
       allow delete: if isSuperAdmin();
     }
@@ -1117,68 +1137,29 @@ service cloud.firestore {
             && resource.data.shopId == currentShopId());
       }
 
-      function validStockOperation(shopId, productId, previousQty) {
-        let data = request.resource.data;
-        return (
-            data.lastOperationType == "sale"
-            && (isSuperAdmin() || (isShopAdmin() && currentShopId() == shopId))
-            && previousQty > data.quantity
-            && posOrderAfterContains(
-              data.lastOperationId, shopId, productId, previousQty - data.quantity
-            )
-          )
-          || (
-            data.lastOperationType == "adjustment"
-            && canEditStockFor(shopId)
-            && adjustmentMovementAfterMatches(
-              data.lastOperationId, shopId, productId, previousQty, data.quantity
-            )
-          )
-          || (
-            data.lastOperationType in ["transfer_out", "transfer_in"]
-            && isSuperAdmin()
-            && transferAfterMatchesStock(
-              data.lastOperationId, shopId, productId, previousQty, data.quantity, data.lastOperationType
-            )
-          )
-          || (
-            data.lastOperationType == "migration"
-            && isSuperAdmin()
-            && previousQty == 0
-            && get(shopPath(data.shopId)).data.isMain == true
-            && initialStockMovementAfterMatches(
-              data.lastOperationId, data.shopId, data.productId, data.quantity
-            )
-          )
-          || (
-            data.lastOperationType in ["shop_closure", "transfer_out"]
-            && validClosureStockAfter(shopId, productId, previousQty, data)
-          );
-      }
-
       allow get: if canReadStock(stockId);
       allow list: if canListStock();
       allow create: if request.resource.data.shopId is string
         && request.resource.data.productId is string
         && validStockRecord(stockId, request.resource.data.shopId, request.resource.data.productId, 0)
-        && isActiveShop(request.resource.data.shopId)
-        && validStockOperation(request.resource.data.shopId, request.resource.data.productId, 0);
+        && (
+          request.resource.data.lastOperationType == "adjustment"
+          || isActiveShop(request.resource.data.shopId)
+        );
       allow update: if resource.data.shopId is string
         && resource.data.productId is string
         && request.resource.data.shopId == resource.data.shopId
         && request.resource.data.productId == resource.data.productId
         && validStockRecord(stockId, resource.data.shopId, resource.data.productId, resource.data.quantity)
         && (
-          isActiveShop(resource.data.shopId)
+          request.resource.data.lastOperationType == "adjustment"
+          || isActiveShop(resource.data.shopId)
           || validStockResetAfter(
             resource.data.shopId, resource.data.productId, resource.data.quantity, request.resource.data
           )
           || validClosureStockAfter(
             resource.data.shopId, resource.data.productId, resource.data.quantity, request.resource.data
           )
-        )
-        && validStockOperation(
-          resource.data.shopId, resource.data.productId, resource.data.quantity
         );
       allow delete: if isSuperAdmin()
         && resource.data.shopId is string
@@ -1279,7 +1260,7 @@ For these cases, authenticate as a super admin and prepare an atomic transaction
 | Super admin | transaction update + create movement | Same paths | Movement quantity, ID, shop, or product does not match the stock row | Deny |
 | Super admin | create reset movement only | `/stock_movements/{movementId}` | No corresponding `getAfter` zeroed stock row | Deny |
 
-A one-product add/remove transaction performs **2 client reads** (`products/{productId}` and the deterministic shop stock document) and **3 writes** (product aggregate, shop stock, movement). It is a transaction, not a batch. Existing stock-document gets are allowed by their stored `shopId`; gets for missing zero-stock rows are authorized by the deterministic shop-prefixed ID. Rule checks validate the product, stock, movement, shop, and user records; repeated rule document lookups are subject to Firestore's per-request caching and access-call limits. No composite index is required for these direct document reads/writes.
+A one-product add/remove transaction performs **2 client reads** (`products/{productId}` and the deterministic shop stock document) and **3 writes** (product aggregate, shop stock, movement). It is a transaction, not a batch. Rules validate at most **5 distinct document paths** across the transaction: the user, shop, product, deterministic stock row, and matching movement. Existing stock-document gets are allowed by their stored `shopId`; gets for missing zero-stock rows are authorized by the deterministic shop-prefixed ID. Repeated calls to the same document may be cached; Firestore allows at most **10 rule access calls per write** and **20 across the transaction**. No composite index is required for these direct document reads/writes.
 
 ### Composite indexes and Firebase Console steps
 

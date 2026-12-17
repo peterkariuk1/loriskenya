@@ -12,7 +12,7 @@ const focusableSelector = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(",");
 
-function StockConfirmDialog({ summary, onCancel, onConfirm, onRetry }) {
+function StockConfirmDialog({ summary, onCancel, onConfirm, onRetry, onDone = onCancel }) {
   const dialogRef = useRef(null);
   const [acknowledged, setAcknowledged] = useState(false);
   const [pending, setPending] = useState(false);
@@ -135,7 +135,7 @@ function StockConfirmDialog({ summary, onCancel, onConfirm, onRetry }) {
 
         <footer className="stock-confirm-actions">
           {success ? (
-            <button type="button" onClick={onCancel} autoFocus>Done</button>
+            <button type="button" onClick={onDone} autoFocus>Done</button>
           ) : (
             <>
               <button type="button" className="stock-confirm-cancel" onClick={onCancel} disabled={pending}>Cancel</button>

@@ -951,9 +951,12 @@ function UpdateProducts({ onAddProduct, actor }) {
                   <label>Amount
                     <input type="number" min="1" step="1" value={stockForm.amount} onChange={(event) => setStockForm({ ...stockForm, amount: event.target.value })} required />
                   </label>
-                  <label>Note (optional)
-                    <input type="text" value={stockForm.note} onChange={(event) => setStockForm({ ...stockForm, note: event.target.value })} />
-                  </label>
+                  <details className="stock-adjustment-note">
+                    <summary>Note (optional)</summary>
+                    <label>
+                      <input type="text" value={stockForm.note} onChange={(event) => setStockForm({ ...stockForm, note: event.target.value })} />
+                    </label>
+                  </details>
                   {movementSaveError && <p className="update-stock-error" role="alert">{movementSaveError}</p>}
                   <button type="submit" className="update-action-btn update-save-btn" disabled={movementSaving}>
                     {movementSaving ? 'Saving...' : 'Save adjustment'}
@@ -1033,6 +1036,11 @@ function UpdateProducts({ onAddProduct, actor }) {
             if (selectedProduct) loadMovements(selectedProduct);
           }}
           onConfirm={performStockAdjustment}
+          onDone={() => {
+            setStockConfirmation(null);
+            stockOperationRef.current = null;
+            closeStockModal();
+          }}
         />
       )}
 

@@ -441,11 +441,36 @@ function UpdateProducts({ onAddProduct, actor }) {
         limit: 50,
         code: error?.code || 'unknown-error',
         message: error?.message || String(error),
+        indexUrl: error?.message?.match(/https:\/\/console\.firebase\.google\.com\/[^\s)]+/)?.[0] || null,
+        cursor: cursor?.id || null,
+        error,
       });
       setMovementError(error);
     } finally {
       setMovementLoading(false);
     }
+  };
+
+  const handleTransferComplete = ({ productId, sourceShopId, destinationShopId, sourceQuantity, destinationQuantity }) => {
+    setStockRows((current) => {
+      const rowsById = new Map(current.map((row) => [row.id, row]));
+      [
+        { shopId: sourceShopId, quantity: sourceQuantity },
+        { shopId: destinationShopId, quantity: destinationQuantity },
+      ].forEach(({ shopId, quantity }) => {
+        const id = `${shopId}__${productId}`;
+        const existing = rowsById.get(id);
+        rowsById.set(id, {
+          ...existing,
+          id,
+          shopId,
+          productId,
+          quantity,
+        });
+      });
+      return [...rowsById.values()];
+    });
+    if (selectedProduct?.id === productId) loadMovements(selectedProduct);
   };
 
   const openStockModal = async (product) => {
@@ -964,7 +989,9 @@ function UpdateProducts({ onAddProduct, actor }) {
                 </form>
               )}
 
-              {canManageStock && <StockTransferPanel product={transferProduct} actor={actor} />}
+              {canManageStock && (
+                <StockTransferPanel product={transferProduct} actor={actor} onTransferComplete={handleTransferComplete} />
+              )}
 
               {canManageStock && (
                 <div className="stock-history">

@@ -29,14 +29,6 @@
       "collectionGroup": "orders",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "orderMethod", "order": "ASCENDING" },
-        { "fieldPath": "createdAt", "order": "DESCENDING" }
-      ]
-    },
-    {
-      "collectionGroup": "orders",
-      "queryScope": "COLLECTION",
-      "fields": [
         { "fieldPath": "shopId", "order": "ASCENDING" },
         { "fieldPath": "orderMethod", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }

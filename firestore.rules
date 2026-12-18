@@ -936,7 +936,7 @@ service cloud.firestore {
       }
     }
 
-    // Super-admin shop and history queries are indexed in firestore.indexes.json.
+    // Related shop and history query shapes are documented in firestore.rules.md.
     match /shops/{shopId} {
       allow get: if isSuperAdmin()
         || (isShopAdmin() && currentShopId() == shopId);

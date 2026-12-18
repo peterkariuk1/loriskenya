@@ -23,7 +23,7 @@ const isValidQuantity = (value) => (
   && value >= 0
 );
 
-function StockTransferPanel({ product, actor }) {
+function StockTransferPanel({ product, actor, onTransferComplete }) {
   const superAdmin = isSuperAdmin(actor?.profile);
   const canTransfer = canTransferStock(actor?.profile);
   const [shops, setShops] = useState([]);
@@ -309,6 +309,14 @@ function StockTransferPanel({ product, actor }) {
       });
 
       invalidateProductsAfterStockChange();
+
+      onTransferComplete?.({
+        productId: product.id,
+        sourceShopId: sourceShop.id,
+        destinationShopId: destinationShop.id,
+        sourceQuantity: result.fromAfter,
+        destinationQuantity: result.toAfter,
+      });
 
       setSourceQuantity(result.fromAfter);
       setDestinationQuantity(result.toAfter);

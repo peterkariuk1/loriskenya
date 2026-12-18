@@ -41,16 +41,30 @@ function AllSales({ actor }) {
     try {
       const shopId = actor?.shop?.id;
       if (!superAdmin && !shopId) throw new Error("Your assigned shop could not be verified.");
+      const salesQuery = query(
+        collection(db, "orders"),
+        ...(!superAdmin ? [where("shopId", "==", shopId), where("orderMethod", "==", "pos"), orderBy("createdAt", "desc")] : [where("orderMethod", "==", "pos")]),
+      );
       const [snapshot, shopsSnapshot] = await Promise.all([
-        getDocs(query(
-          collection(db, "orders"),
-          ...(!superAdmin ? [where("shopId", "==", shopId), where("orderMethod", "==", "pos")] : [where("orderMethod", "==", "pos")]),
-          orderBy("createdAt", "desc")
-        )),
+        getDocs(salesQuery),
         superAdmin ? getDocs(collection(db, "shops")) : Promise.resolve(null),
       ]);
       const existingShopIds = new Set((shopsSnapshot?.docs || []).map((shop) => shop.id));
-      setSales(snapshot.docs.map((sale) => {
+      const saleDocuments = [...snapshot.docs];
+      if (superAdmin) {
+        saleDocuments.sort((left, right) => {
+          const leftTime = left.data().createdAt?.toMillis?.() || 0;
+          const rightTime = right.data().createdAt?.toMillis?.() || 0;
+          return rightTime - leftTime || right.id.localeCompare(left.id);
+        });
+      }
+      console.info("[AllSales] query succeeded", {
+        collection: "orders",
+        filters: superAdmin ? { orderMethod: "pos" } : { shopId, orderMethod: "pos" },
+        orderBy: superAdmin ? "client-side createdAt desc" : { field: "createdAt", direction: "desc" },
+        resultCount: saleDocuments.length,
+      });
+      setSales(saleDocuments.map((sale) => {
         const data = sale.data();
         return {
           id: sale.id,
@@ -61,7 +75,15 @@ function AllSales({ actor }) {
         };
       }));
     } catch (loadError) {
-      console.error("Unable to load sales:", loadError);
+      console.error("[AllSales] query failed", {
+        collection: "orders",
+        filters: superAdmin ? { orderMethod: "pos" } : { shopId: actor?.shop?.id || null, orderMethod: "pos" },
+        orderBy: superAdmin ? "client-side createdAt desc" : { field: "createdAt", direction: "desc" },
+        code: loadError?.code || "unknown-error",
+        message: loadError?.message || String(loadError),
+        indexUrl: loadError?.message?.match(/https:\/\/console\.firebase\.google\.com\/[^\s)]+/)?.[0] || null,
+        error: loadError,
+      });
       setError(loadError);
     } finally {
       setLoading(false);

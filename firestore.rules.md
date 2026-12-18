@@ -945,6 +945,7 @@ service cloud.firestore {
       }
     }
 
+    // Super-admin shop and history queries are indexed in firestore.indexes.json.
     match /shops/{shopId} {
       allow get: if isSuperAdmin()
         || (isShopAdmin() && currentShopId() == shopId);
@@ -1211,6 +1212,44 @@ service cloud.firestore {
   }
 }
 ```
+
+## Shop transfers, stock history, and All Sales query requirements
+
+### Rules Playground cases
+
+Use a signed-in super-admin user document (`users/{uid}` with `role: "super_admin"`) and the following queries. List operations evaluate each returned document against the rules.
+
+| Actor | Operation | Path | Body | Expected |
+| --- | --- | --- | --- | --- |
+| Super admin | list `active == true`, ordered by `name` | `/shop_directory` | — | Allow |
+| Super admin | list ordered by `name` | `/shops` | — | Allow |
+| Super admin | list `productId == "product-a"`, ordered by `createdAt desc` | `/stock_movements` | — | Allow |
+| Super admin | list `productId == "product-a"` and `shopId == "shop-a"`, ordered by `createdAt desc` | `/stock_movements` | — | Allow |
+| Super admin | list `orderMethod == "pos"`, ordered by `createdAt desc` | `/orders` | — | Allow |
+| Shop admin | list all shops | `/shops` | — | Deny |
+| Shop admin | list all POS orders | `/orders` | — | Deny |
+
+### Composite indexes and Firebase Console steps
+
+Create these collection-scope composite indexes in **Firebase Console → Firestore Database → Indexes → Composite → Create index**, then wait for each status to become **Enabled**. Matching definitions are also in `firestore.indexes.json`.
+
+| Collection | Fields, in order | Supports |
+| --- | --- | --- |
+| `shop_directory` | `active` Ascending, `name` Ascending | Active shop selection for transfer |
+| `stock_movements` | `productId` Ascending, `createdAt` Descending | Super-admin product stock history across shops |
+| `stock_movements` | `productId` Ascending, `shopId` Ascending, `createdAt` Descending | Shop-scoped product stock history |
+| `orders` | `orderMethod` Ascending, `createdAt` Descending | Super-admin All Sales POS history |
+| `orders` | `shopId` Ascending, `orderMethod` Ascending, `createdAt` Descending | Shop-scoped All Sales |
+| `stock_transfers` | `fromShopId` Ascending, `createdAt` Descending | Transfer history filtered by source shop |
+| `stock_transfers` | `toShopId` Ascending, `createdAt` Descending | Transfer history filtered by destination shop |
+
+For date-filtered transfer history, follow the exact missing-index link shown by Firestore; the range constraint on `createdAt` can require a date-specific composite. The stock-transfer write transaction itself performs no query and requires no index. The active shop selection query is the query behind “Could not load active shops”; until its index is enabled the shop selectors and quantity field remain unavailable.
+
+### Access-call counts
+
+Loading the active directory is 1 client query; loading the super-admin shop list is 1 client query. Each query costs 0 client document reads if it returns no documents, otherwise one document read per returned document. Stock history and All Sales each issue 1 client query, with one document read per returned record. The transfer confirmation transaction performs 2 client reads (source and destination `shop_stock`) and 5 writes (source and destination stock, one transfer record, and two movements). It has no query/index dependency. Rules may make repeated document access calls while validating the transaction; Firestore allows at most 10 rule document access calls per write and 20 across the transaction, with repeated paths eligible for caching.
+
+Rules publication remains manual. Do not use Firebase CLI or edit rules in the Firebase Console as part of this change.
 ## Access audit for shop customers and inventory totals
 
 ### Rules Playground cases

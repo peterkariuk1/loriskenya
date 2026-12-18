@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useCart } from "../context/CartContext.jsx";
 import { getCachedProducts, getProducts } from "../data/productStore.js";
@@ -13,6 +13,16 @@ import "../styles/offerCards.css";
 import { productPath } from "../seo/seoData.js";
 
 const formatPrice = (price) => `KSh ${Number(price || 0).toLocaleString()}`;
+const PAGE_SIZE = 8;
+
+const shuffle = (items) => {
+  const result = [...items];
+  for (let index = result.length - 1; index > 0; index -= 1) {
+    const swapIndex = Math.floor(Math.random() * (index + 1));
+    [result[index], result[swapIndex]] = [result[swapIndex], result[index]];
+  }
+  return result;
+};
 
 // "Special offers": every active offer of every type in one grid (see getSpecialOfferEntries).
 // variant "home" adds the section heading and a View more link to /offers; "page" is the bare grid.
@@ -20,7 +30,9 @@ const SpecialOffersGrid = ({ variant = "home", emptyMessage = null }) => {
   const offers = useStorefrontOffers();
   const offersLoaded = useOffersLoaded();
   const [products, setProducts] = useState(getCachedProducts);
+  const [shuffledProducts, setShuffledProducts] = useState(getCachedProducts);
   const [productsLoaded, setProductsLoaded] = useState(() => getCachedProducts().length > 0);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [openOffer, setOpenOffer] = useState(null);
   const [notification, setNotification] = useState(null);
   const { addToCart } = useCart();
@@ -35,12 +47,22 @@ const SpecialOffersGrid = ({ variant = "home", emptyMessage = null }) => {
   }, []);
 
   useEffect(() => {
+    setShuffledProducts(shuffle(products));
+  }, [products]);
+
+  useEffect(() => {
     if (!notification) return undefined;
     const timeoutId = window.setTimeout(() => setNotification(null), 3000);
     return () => window.clearTimeout(timeoutId);
   }, [notification]);
 
-  const entries = getSpecialOfferEntries(offers, products);
+  const entries = useMemo(() => getSpecialOfferEntries(offers, shuffledProducts), [offers, shuffledProducts]);
+  const entrySignature = entries.map((entry) => entry.key).join("|");
+  const visibleEntries = entries.slice(0, visibleCount);
+
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [entrySignature]);
 
   if (entries.length === 0) {
     if (emptyMessage && !(offersLoaded && productsLoaded)) return <p className="no-products category-empty">Loading offers…</p>;
@@ -67,7 +89,7 @@ const SpecialOffersGrid = ({ variant = "home", emptyMessage = null }) => {
 
   const grid = (
     <div className="special-offers-grid">
-      {entries.map((entry) => {
+      {visibleEntries.map((entry) => {
         if (entry.kind === "product") {
           return (
             <ProductCard key={entry.key} product={entry.product} formatPrice={formatPrice} onAddToCart={handleAddToCart} onShare={handleShare} />
@@ -92,6 +114,14 @@ const SpecialOffersGrid = ({ variant = "home", emptyMessage = null }) => {
       )}
 
       {grid}
+
+      {visibleCount < entries.length && (
+        <div className="category-load-more special-offers-load-more">
+          <button type="button" className="view-collection-button" onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}>
+            Load more offers
+          </button>
+        </div>
+      )}
 
       {variant === "home" && (
         <div className="grid-view-more">

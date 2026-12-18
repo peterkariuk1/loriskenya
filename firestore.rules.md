@@ -104,15 +104,6 @@ service cloud.firestore {
               .get("products", {}).get("editStock", false) == true));
     }
 
-    function canShopAdminEditStockFor(shopId) {
-      return signedIn()
-        && get(currentUserPath()).data.get("role", "") == "admin"
-        && get(currentUserPath()).data.get("shopId", "") == shopId
-        && get(shopPath(shopId)).data.get("active", false) == true
-        && get(shopPath(shopId)).data.get("permissions", {})
-          .get("products", {}).get("editStock", false) == true;
-    }
-
     function validPermissions(permissions) {
       return permissions is map
         && permissions.keys().hasOnly(["dashboard", "offers", "customers", "orders", "products"])
@@ -945,7 +936,7 @@ service cloud.firestore {
       }
     }
 
-    // Related shop and history query shapes are documented in firestore.rules.md.
+    // Related shop and history query shapes are documented in firestore.rules.md and firestore.indexes.json.
     match /shops/{shopId} {
       allow get: if isSuperAdmin()
         || (isShopAdmin() && currentShopId() == shopId);
@@ -1236,13 +1227,15 @@ Create these collection-scope composite indexes in **Firebase Console → Firest
 | Collection | Fields, in order | Supports |
 | --- | --- | --- |
 | `shop_directory` | `active` Ascending, `name` Ascending | Active shop selection for transfer |
-| `stock_movements` | `productId` Ascending, `createdAt` Descending | Super-admin product stock history across shops |
-| `stock_movements` | `productId` Ascending, `shopId` Ascending, `createdAt` Descending | Shop-scoped product stock history |
+| `stock_movements` | `productId` Ascending, `createdAt` Descending, `__name__` Descending | Super-admin product stock history across shops; this is the exact shape in the current Firebase error link |
+| `stock_movements` | `productId` Ascending, `shopId` Ascending, `createdAt` Descending, `__name__` Descending | Shop-scoped product stock history |
 | `orders` | `shopId` Ascending, `orderMethod` Ascending, `createdAt` Descending | Shop-scoped All Sales |
 | `stock_transfers` | `fromShopId` Ascending, `createdAt` Descending | Transfer history filtered by source shop |
 | `stock_transfers` | `toShopId` Ascending, `createdAt` Descending | Transfer history filtered by destination shop |
 
 Super-admin All Sales now filters orders by `orderMethod` and sorts the matching documents in the app, so it uses the single-field index and does not require an `orderMethod` + `createdAt` composite. Shop-scoped All Sales keeps its server-side sort and uses the listed composite. For date-filtered transfer history, follow the exact missing-index link shown by Firestore; the range constraint on `createdAt` can require a date-specific composite. The stock-transfer write transaction itself performs no query and requires no index. The active shop selection query is the query behind “Could not load active shops”; until its index is enabled the shop selectors and quantity field remain unavailable.
+
+Firestore automatically appends `__name__` to each composite index using the direction of its last ordered field. It is therefore intentionally omitted from `firestore.indexes.json`; for the stock history query, that implicit direction is descending as shown in the missing-index link. Repeated fields across separate composites support different query shapes and are not duplicate indexes.
 
 ### Access-call counts
 

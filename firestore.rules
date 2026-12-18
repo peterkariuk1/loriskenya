@@ -95,15 +95,6 @@ service cloud.firestore {
               .get("products", {}).get("editStock", false) == true));
     }
 
-    function canShopAdminEditStockFor(shopId) {
-      return signedIn()
-        && get(currentUserPath()).data.get("role", "") == "admin"
-        && get(currentUserPath()).data.get("shopId", "") == shopId
-        && get(shopPath(shopId)).data.get("active", false) == true
-        && get(shopPath(shopId)).data.get("permissions", {})
-          .get("products", {}).get("editStock", false) == true;
-    }
-
     function validPermissions(permissions) {
       return permissions is map
         && permissions.keys().hasOnly(["dashboard", "offers", "customers", "orders", "products"])
@@ -936,7 +927,7 @@ service cloud.firestore {
       }
     }
 
-    // Related shop and history query shapes are documented in firestore.rules.md.
+    // Related shop and history query shapes are documented in firestore.rules.md and firestore.indexes.json.
     match /shops/{shopId} {
       allow get: if isSuperAdmin()
         || (isShopAdmin() && currentShopId() == shopId);
